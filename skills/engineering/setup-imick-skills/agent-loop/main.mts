@@ -121,8 +121,9 @@
 // the issue asked of you. A `manual` epic's conflicts stay yours.
 //
 // Once an epic's PR is open, pushes to its branch are batched for CI: a push
-// with more of the epic's tickets still building says [skip ci], and the
-// batch's last push (or an empty commit after it) runs CI once.
+// made while the epic still has tickets for agents (building, ready, or
+// blocked) says [skip ci], and the last one (or an empty commit after it)
+// runs CI once.
 //
 // The loop's state (passing, building, asleep until when, the jobs in
 // backoff, what the last pass couldn't start) is kept in
@@ -581,17 +582,44 @@ function release(t: Ticket, why: string) {
 // Once an epic's PR is open, every push to its branch runs the project's CI
 // again, so the loop batches them. A push made while more of the epic's work
 // is on its way (main merged in for a ticket about to start, a ticket landing
-// beside others still building) carries [skip ci]. The batch's last landing
-// pushes without it, and runCiOnBatches() pushes an empty commit when the
-// batch ended on a skipped push (its last ticket failed, or had no commits),
-// so CI still runs once on the batch.
+// while the epic has other tickets for agents) carries [skip ci]. The batch's
+// last landing pushes without it, and runCiOnBatches() pushes an empty commit
+// when the batch ended on a skipped push (its last ticket failed, had no
+// commits, or was a Run ticket, which pushes nothing), so CI still runs once
+// on the batch.
 const SKIP_CI = "[skip ci]";
 const epicPrOpen = (epic: Epic) =>
   ghJson<unknown[]>("pr", "list", "--state", "open", "--head", epic.branch, "--base", "main", "--json", "number", "--limit", "1").length > 0;
 
+// The epic's other open tickets an agent will still build or run: labelled
+// for agents, whoever holds them and whatever blocks them. Not only the ones
+// building now: fixes that land one after the other each ran the whole suite,
+// on a branch the next one was about to change. A ticket handed to a person
+// doesn't count, so CI runs on what landed while it waits for them. When
+// GitHub can't be asked, none are assumed and CI runs.
+function agentWorkLeft(epic: { number: number; milestone: string }, except?: number): number[] {
+  try {
+    return ghJson<{ number: number; body: string; labels: { name: string }[] }[]>(
+      "issue", "list", "--state", "open", "--milestone", epic.milestone, "--json", "number,body,labels", "--limit", "300",
+    ).filter((i) => {
+      const labels = i.labels.map((l) => l.name);
+      if (i.number === epic.number || i.number === except) return false;
+      if (labels.includes(LABEL.epic) || labels.includes(LABEL.backlog) || isSpec(labels, i.body)) return false;
+      return labels.includes(LABEL.build) || labels.includes(LABEL.bug);
+    }).map((i) => i.number);
+  } catch (error) {
+    log(`couldn't list the open tickets of ${epic.milestone}; CI runs on the next push: ${String(error).slice(0, 200)}`);
+    return [];
+  }
+}
+
+// Whether a push to the epic's branch should skip CI: its PR is open (before
+// that, nothing runs on the branch) and more of the epic is still to land.
+const skipsCi = (epic: Epic, except?: number) => epicPrOpen(epic) && agentWorkLeft(epic, except).length > 0;
+
 function prepareEpic(epic: Epic, { ticketNext = false } = {}): string | undefined {
   const path = epicWorktree(epic);
-  const message = ticketNext && epicPrOpen(epic) ? ["-m", `Merge main into ${epic.branch} ${SKIP_CI}`] : ["--no-edit"];
+  const message = (ticketNext ? epicPrOpen(epic) : skipsCi(epic)) ? ["-m", `Merge main into ${epic.branch} ${SKIP_CI}`] : ["--no-edit"];
   if (!tryGit(path, "merge", ...message, "--quiet", "origin/main")) {
     tryGit(path, "merge", "--abort");
     conflictTicket(epic);
@@ -758,9 +786,17 @@ async function pass(): Promise<number> {
   changedQueue = other > 0;
   return started + other;
 }
+// The open epic that names this branch in its body, with its milestone.
+function epicOnBranch(branch: string): { number: number; milestone: string } | undefined {
+  const epic = ghJson<{ number: number; body: string; milestone: { title: string } | null }[]>(
+    "issue", "list", "--state", "open", "--label", LABEL.epic, "--json", "number,body,milestone", "--limit", "100",
+  ).find((e) => e.body.match(/`(epic\/[^`]+)`/)?.[1] === branch);
+  return epic?.milestone ? { number: epic.number, milestone: epic.milestone.title } : undefined;
+}
+
 // An epic branch whose last push carried [skip ci], with none of its tickets
-// building any more: nothing else will push, so an empty commit runs CI once
-// on the whole batch.
+// building any more and none left for agents: nothing else will push, so an
+// empty commit runs CI once on the whole batch.
 function runCiOnBatches() {
   if (!existsSync(WORKTREES)) return;
   for (const block of git(undefined, "worktree", "list", "--porcelain").split("\n\n")) {
@@ -772,6 +808,8 @@ function runCiOnBatches() {
       git(undefined, "fetch", "--quiet", "origin", branch);
       if (git(path, "rev-parse", "HEAD") !== git(undefined, "rev-parse", `origin/${branch}`)) continue; // not this loop's last push
       if (!git(path, "log", "-1", "--format=%B").includes(SKIP_CI)) continue;
+      const epic = epicOnBranch(branch);
+      if (epic && agentWorkLeft(epic).length) continue; // more of the epic is still to land
       git(path, "commit", "--quiet", "--allow-empty", "--no-verify", "-m", `Run CI on the batch landed on ${branch}`);
       git(path, "push", "--quiet", "origin", branch);
       log(`${branch}: the batch ended on a skipped push; pushed an empty commit so CI runs on it once`);
@@ -1202,8 +1240,11 @@ async function build(t: Ticket): Promise<{ commits: number; handBack?: string }>
 
 async function land(t: Ticket, epicPath?: string): Promise<boolean> {
   if (t.epic && epicPath) {
-    const more = [...inFlight].some((o) => o !== t && o.epic?.number === t.epic!.number);
-    const message = more && epicPrOpen(t.epic) ? ["--no-ff", "-m", `Merge ${t.branch} into ${t.epic.branch} ${SKIP_CI}`] : ["--no-edit"];
+    // More of the epic coming after this one: a ticket building beside it, or
+    // any other ticket of the epic still for agents.
+    const building = [...inFlight].some((o) => o !== t && o.epic?.number === t.epic!.number);
+    const more = epicPrOpen(t.epic) && (building || agentWorkLeft(t.epic, t.number).length > 0);
+    const message = more ? ["--no-ff", "-m", `Merge ${t.branch} into ${t.epic.branch} ${SKIP_CI}`] : ["--no-edit"];
     if (!tryGit(epicPath, "merge", ...message, "--quiet", t.branch)) {
       tryGit(epicPath, "merge", "--abort");
       // Built and reviewed work that conflicts only because other tickets
@@ -1230,7 +1271,7 @@ async function land(t: Ticket, epicPath?: string): Promise<boolean> {
       `> *This was generated by AI in the agent loop.*\n\nLanded on \`${t.epic.branch}\` in ${sha}. It ships with the epic's PR (#${t.epic.number}).`);
     freeBranch(t.branch); // the sandbox's worktree still holds the branch, and git won't delete it
     git(undefined, "branch", "-D", t.branch);
-    log(`#${t.number} landed on ${t.epic.branch}`);
+    log(`#${t.number} landed on ${t.epic.branch}${more ? "; CI waits for the epic's other tickets" : ""}`);
     return true;
   }
   git(undefined, "push", "--quiet", "-u", "origin", t.branch);
@@ -2010,7 +2051,9 @@ async function resolveConflicts(issue: Issue, epic: Epic): Promise<boolean> {
   const branch = `agent/conflicts-${epic.number}`;
   try {
     const path = epicWorktree(epic);
-    if (tryGit(path, "merge", "--no-edit", "--quiet", "origin/main")) { // resolved meanwhile, e.g. on main
+    // Like any push to an open epic PR: CI waits while the epic has tickets for agents.
+    const skipCi = skipsCi(epic) ? ` ${SKIP_CI}` : "";
+    if (tryGit(path, "merge", ...(skipCi ? ["-m", `Merge main into ${epic.branch}${skipCi}`] : ["--no-edit"]), "--quiet", "origin/main")) { // resolved meanwhile, e.g. on main
       git(path, "push", "--quiet", "origin", epic.branch);
       gh("issue", "close", String(n), "--comment", `> *This was generated by AI in the agent loop.*\n\n\`main\` now merges cleanly into \`${epic.branch}\`.`);
       return true;
@@ -2057,7 +2100,7 @@ async function resolveConflicts(issue: Issue, epic: Epic): Promise<boolean> {
     }
     const tree = git(undefined, "rev-parse", `${branch}^{tree}`);
     const merge = git(undefined, "commit-tree", tree, "-p", base, "-p", main, "-m",
-      `Merge main into ${epic.branch}\n\nConflicts resolved by the agent loop (#${n}).`);
+      `Merge main into ${epic.branch}${skipCi}\n\nConflicts resolved by the agent loop (#${n}).`);
     if (!tryGit(path, "merge", "--ff-only", "--quiet", merge)) return false; // the epic branch moved: the next pass retries
     git(path, "push", "--quiet", "origin", epic.branch);
     gh("issue", "edit", String(n), "--remove-label", LABEL.human, ...(has(issue, LABEL.asked) ? ["--remove-label", LABEL.asked] : []));

@@ -23,8 +23,13 @@ jobs:
   # Required check on main. Passes for any PR that isn't an epic's. For an epic
   # PR (head epic/*), passes only when its milestone has no open tickets, no
   # mocks/ folder is left, and the verify-epic status is green.
+  # Each run of this job is billed a full minute, so only an event that can
+  # change the answer starts it: of the commit statuses, verify-epic alone is
+  # one of the gate's inputs (a deploy preview's status, say, is not).
   gate:
-    if: github.event_name != 'issues' || github.event.issue.milestone != null
+    if: >-
+      (github.event_name != 'issues' || github.event.issue.milestone != null)
+      && (github.event_name != 'status' || github.event.context == 'verify-epic')
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
