@@ -261,6 +261,40 @@ const TICKET_STATUS = {
 // Data for the page
 // ---------------------------------------------------------------------------
 
+// A Run ticket's cost and risk, shown on its line in the roadmap and on the
+// Test suites tab, so a day-long run is seen before it starts (see
+// test-suites/README.md). The time is the suite's last recorded one: the
+// newest green report that reads "Ran <suite> on <sha>: green in <duration>",
+// or the suite file's `takes` when no run recorded one. The risk is the
+// ticket's "Risk: low|medium|high" line: the loop's count from the real diff
+// (its last comment) when it has made one, else the planner's forecast (body).
+const minutesOf = (text) => { const h = text.match(/(\d+)\s*h/), m = text.match(/(\d+)\s*m/); return h || m ? Number(h?.[1] ?? 0) * 60 + Number(m?.[1] ?? 0) : null; };
+const durationOf = (min) => min < 60 ? `${min}m` : `${Math.floor(min / 60)}h${min % 60 ? `${min % 60}m` : ""}`;
+const suiteNameOf = (i) => i.title.match(/^Run (\S+)/)?.[1] ?? null;
+const greenMinutes = (i) => { const m = i.lastComment?.body.match(/\bRan \S+ on [0-9a-f]{7,40}: green in ((?:\d+\s*h)?\s*(?:\d+\s*m)?)/); return m ? minutesOf(m[1]) : null; };
+const lastTimes = new Map();
+for (const r of issues.filter((i) => has(i, "suite-run") && !i.open && !i.notPlanned).sort((a, b) => (a.closedAt ?? "").localeCompare(b.closedAt ?? ""))) {
+  const minutes = greenMinutes(r), name = suiteNameOf(r);
+  if (minutes && name) lastTimes.set(name, { minutes, number: r.number });
+}
+function runOf(i) {
+  if (!has(i, "suite-run")) return null;
+  const name = suiteNameOf(i);
+  const last = lastTimes.get(name);
+  const took = greenMinutes(i);
+  const risk = [i.lastComment?.body, i.body].map((t) => t?.match(/^[-*]?[ \t]*Risk:[ \t]*(low|medium|high)\b[ \t:,;-]*(.*)$/im)).find(Boolean);
+  return {
+    suite: name,
+    // A suite that only exists on the epic's branch isn't in the default branch's files: the ticket's own "Takes" line stands in.
+    time: last ? durationOf(last.minutes) : suiteFiles.suites.find((s) => s.name === name)?.takes || i.body.match(/^[-*]?[ \t]*Takes:.*?(\d+[ \t]*h(?:[ \t]*\d+[ \t]*m)?|\d+[ \t]*[ms])\b/im)?.[1] || null,
+    measured: Boolean(last),
+    lastRun: last?.number ?? null,
+    took: took ? durationOf(took) : null,
+    risk: risk?.[1].toLowerCase() ?? null,
+    why: risk?.[2].trim().replace(/^\((.*)\)$/, "$1").slice(0, 240) || null,
+  };
+}
+
 const tickets = issues.filter(isTicket).map((i) => {
   const epic = epicOf(i);
   // The loop builds nothing under a needs-design epic: a ticket it would
@@ -273,6 +307,7 @@ const tickets = issues.filter(isTicket).map((i) => {
     status: designHold ? "blocked" : ticketStatus(i),
     designHold,
     needs: needsOf(i),
+    run: runOf(i),
     holding: null,
     human: has(i, "ready-for-human"),
     epic: epic?.number ?? null,
@@ -466,8 +501,9 @@ const suites = suiteFiles.present ? await Promise.all(suiteFiles.suites.map(asyn
   return {
     ...s,
     state,
-    open: open.map((r) => ({ number: r.number, epic: epicOf(r)?.number ?? null, blockedBy: openBlockers(r).map((b) => b.number) })),
+    open: open.map((r) => ({ number: r.number, epic: epicOf(r)?.number ?? null, blockedBy: openBlockers(r).map((b) => b.number), risk: runOf(r).risk, why: runOf(r).why })),
     last: green ? { number: green.number, closedAt: green.closedAt, sha, epic: epicOf(green)?.number ?? null } : null,
+    lastTime: lastTimes.has(s.name) ? { took: durationOf(lastTimes.get(s.name).minutes), number: lastTimes.get(s.name).number } : null,
     since,
     fileCmd: `gh issue create --title "Run ${s.name}" --label "suite-run,${s.runsVia === "human" ? "ready-for-human" : "ready-for-agent"}" --body "Run against ${suiteFiles.branch}: ${s.file} is stale. Green closes this; red files bugs."`,
   };
@@ -478,7 +514,7 @@ for (const s of suites ?? []) {
   hitl.push({
     number: 0, suite: s.name, title: `${s.name} is stale`, url: s.url, kind: "suite", assignees: [], epic: null,
     canStart: true, waitsOn: [], unblocks: [], holdsUp: 0,
-    items: [{ done: false, text: `${s.since.commits} commit(s) on ${suiteFiles.branch} touched what it covers since its last run (#${s.last.number}, ${s.last.sha.slice(0, 7)}). Run it (${s.takes || "?"}, ${s.runsVia}): \`${s.fileCmd}\`` }],
+    items: [{ done: false, text: `${s.since.commits} commit(s) on ${suiteFiles.branch} touched what it covers since its last run (#${s.last.number}, ${s.last.sha.slice(0, 7)}). Run it (${s.lastTime ? `last run took ${s.lastTime.took}` : `takes ${s.takes || "?"}`}, ${s.runsVia}): \`${s.fileCmd}\`` }],
   });
 }
 
@@ -659,6 +695,14 @@ details.spec > .spec { border: 0; padding: 0; margin: 10px 0 0; }
 /* Red means stuck: work has stopped on you. It is filled red, never just tinted. A planned step of yours is teal. */
 .chip.you, .chip.review { background: var(--you); border-left-color: var(--you); color: #fff; font-weight: 600; }
 .chip.you .cn, .chip.review .cn { color: #fff; opacity: .85; }
+/* A Run ticket's line says what the run costs (its last recorded time) and what skipping it risks. */
+.chip.has-run { flex-wrap: wrap; row-gap: 2px; }
+.chip .run-tags { flex: 0 0 auto; margin-left: auto; display: inline-flex; gap: 4px; }
+.chip .run-tag { font-size: 10.5px; font-weight: 700; padding: 0 5px; border-radius: 4px; white-space: nowrap; background: var(--surface); color: var(--muted); border: 1px solid var(--border); }
+.chip .run-tag.risk-high, .pill.risk-high { color: var(--you); border-color: var(--you); }
+.chip .run-tag.risk-medium, .pill.risk-medium { color: var(--triage); border-color: var(--triage); }
+.chip .run-tag.risk-low, .pill.risk-low { color: var(--done); border-color: var(--done); }
+.pill.risk-high, .pill.risk-medium, .pill.risk-low { background: transparent; border-width: 1px; border-style: solid; padding-top: 0; padding-bottom: 0; }
 .chip .you-tag { flex: 0 0 auto; font-size: 10.5px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; padding: 0 5px; border-radius: 4px; background: #fff; color: var(--you); }
 /* Pink means design: the epic's screens are yours to agree before anything is planned or built on it. */
 .ep.designing { border-color: var(--design); box-shadow: 0 0 0 1.5px var(--design); }
@@ -976,7 +1020,8 @@ function suiteCard(s) {
     '<span class="pill ' + SUITE_PILL[s.state] + '">' + SUITE_STATE[s.state] + '</span>' +
     (run ? '<span class="meta">' + ref(run.number) + (run.epic ? ' in ' + esc(epicName(run.epic)) : ' against ' + esc(DATA.branch)) + (run.blockedBy.length ? ', blocked by ' + run.blockedBy.map(ref).join(', ') : '') + '</span>' : '') + '</div>' +
     (s.about ? '<div class="about">' + md(s.about) + '</div>' : '') +
-    '<div class="facts"><span>takes ' + esc(s.takes || '?') + '</span><span>runs via ' + esc(s.runsVia) + '</span><span>covers ' + s.covers.map((c) => '<code>' + esc(c) + '</code>').join(' ') + '</span></div>' +
+    (run && run.risk ? '<div class="facts" style="margin-bottom:6px"><span><span class="pill risk-' + run.risk + '">' + run.risk + ' risk</span>' + (run.why ? ' ' + md(run.why) : '') + '</span></div>' : '') +
+    '<div class="facts"><span>' + (s.lastTime ? 'last run took ' + esc(s.lastTime.took) + ' (' + ref(s.lastTime.number) + ')' : 'no run has recorded its time yet') + '</span><span>takes ' + esc(s.takes || '?') + ' by its file</span><span>runs via ' + esc(s.runsVia) + '</span><span>covers ' + s.covers.map((c) => '<code>' + esc(c) + '</code>').join(' ') + '</span></div>' +
     '<div class="facts" style="margin-top:6px"><span>' + last + '</span>' + (since ? '<span>' + since + '</span>' : '') + '</div>' +
     (s.since && s.since.touched.length ? '<details><summary class="meta">Changed files it covers</summary><ul>' + s.since.touched.map((f) => '<li><code>' + esc(f) + '</code></li>').join('') + (s.since.touchedCount > s.since.touched.length ? '<li class="meta">and ' + (s.since.touchedCount - s.since.touched.length) + ' more</li>' : '') + '</ul></details>' : '') +
     (!run ? '<div class="run"><span class="meta">File a run against ' + esc(DATA.branch) + ':</span> <code>' + esc(s.fileCmd) + '</code> <button class="copy" data-cmd="' + esc(s.fileCmd) + '">Copy</button></div>' : '') + '</div>';
@@ -1068,6 +1113,23 @@ $('rm-version').innerHTML = viewOptions().map(([k, name]) => '<option value="' +
 $('rm-version').addEventListener('change', () => { view = $('rm-version').value; try { localStorage.setItem('tracker-version', view); } catch {} renderRoadmap(); });
 
 // Ticket chips, your tickets first, coloured by who acts next.
+// A Run ticket carries its cost and risk on its line: the suite's last
+// recorded time (a "~" marks the suite file's own figure, when no run has
+// recorded one) and how risky skipping it is. A finished one shows what it took.
+function runTags(t) {
+  const r = t.run;
+  if (!r) return '';
+  const tags = isDone(t) ? (r.took ? '<span class="run-tag">took ' + esc(r.took) + '</span>' : '')
+    : (r.time ? '<span class="run-tag">' + (r.measured ? '' : '~') + esc(r.time) + '</span>' : '') +
+      (r.risk ? '<span class="run-tag risk-' + r.risk + '">' + r.risk + ' risk</span>' : '');
+  return tags ? '<span class="run-tags">' + tags + '</span>' : '';
+}
+function runTip(t) {
+  const r = t.run;
+  if (!r || isDone(t)) return '';
+  return (r.time ? ' Last run: ' + (r.measured ? r.time + ' (#' + r.lastRun + ')' : 'none recorded, its file says ' + r.time) + '.' : '') +
+    (r.risk ? ' Risk: ' + r.risk + (r.why ? ', ' + r.why : '') + '.' : '');
+}
 function chipsOf(ts, hideDone, row) {
   const shown = ts.filter((t) => !(hideDone && isDone(t)))
     .sort((a, b) => LANE_ORDER.indexOf(a.status) - LANE_ORDER.indexOf(b.status) || a.number - b.number);
@@ -1075,7 +1137,7 @@ function chipsOf(ts, hideDone, row) {
     const k = t.status === 'dropped' ? 'done' : t.status;
     const tip = '#' + t.number + ' ' + t.title + ' (' + DATA.ticketStatus[t.status] + (t.openBlockers.length ? '; waits on #' + t.openBlockers.join(', #') : '') + (t.designHold ? '; waits for its epic to be designed' : '') + (t.holding ? '; ' + t.holding : '') + ')' + (t.needs ? ' Needs you: ' + t.needs : '');
     const mine = k === 'you' || k === 'review' ? '<span class="you-tag">' + (k === 'review' ? 'Review' : 'Stuck') + '</span>' : '';
-    return '<a class="chip ' + k + '" style="--k:var(--' + k + ');--ks:var(--' + k + '-soft)" href="' + t.url + '" target="_blank" title="' + esc(tip) + '">' + mine + '<span class="cn">#' + t.number + '</span><span class="ct">' + esc(t.title) + '</span></a>';
+    return '<a class="chip ' + k + (runTags(t) ? ' has-run' : '') + '" style="--k:var(--' + k + ');--ks:var(--' + k + '-soft)" href="' + t.url + '" target="_blank" title="' + esc(tip + runTip(t)) + '">' + mine + '<span class="cn">#' + t.number + '</span><span class="ct">' + esc(t.title) + '</span>' + runTags(t) + '</a>';
   }).join('') + '</div>' : '';
 }
 // Grouped by what they are, in a strip above the roadmap (the parked ones in
