@@ -58,7 +58,12 @@
 //      ready-for-agent-debugging. Specs are skipped (they're read by
 //      /to-tickets, never built directly). A `suite-run` ticket ("Run
 //      <suite>", for a slow suite in test-suites/) is run, not built: green
-//      closes it, red files bugs it then waits on.
+//      closes it, red files bugs it then waits on. When its turn comes the
+//      loop comments what the branch really changed in what the suite covers
+//      (a risk level) and how long its last run took; a suite that takes
+//      more than AGENTS_SUITE_MAX_MINUTES (60 by default, 0 for no limit) is
+//      handed to you instead of run: run it yourself, relabel it
+//      ready-for-agent to have the loop run it anyway, or close it to skip.
 //   2. Plan: an agent picks the tickets that can safely run in parallel,
 //      beside the ones already building, to fill the free slots.
 //   3. Claim each one (assignee = claimed), prepare its branch: tickets under
@@ -258,6 +263,16 @@ const DESIGN_KEEP_DAYS = Number(process.env.AGENTS_DESIGN_KEEP_DAYS ?? 7);
 // first one back to the agents; from the second on, the ticket waits for you.
 const DESIGN_HAND_BACK = "<!-- design-hand-back -->";
 const LIMIT_SLEEP_MINUTES = Number(process.env.AGENTS_LIMIT_SLEEP_MINUTES ?? 60);
+// The longest suite the loop runs on its own (test-suites/README.md). A Run
+// ticket whose suite takes more is handed to a person, with its time and
+// risk on it: a day-long run holds a slot for the day, and nobody chose it.
+// 0 turns the limit off.
+const SUITE_MAX_MINUTES = Number(process.env.AGENTS_SUITE_MAX_MINUTES ?? 60);
+// Marks a Run ticket the loop has checked against the real diff and the
+// budget (in the body of one it filed, else in a comment). A ticket that
+// comes back to the queue with it runs: it was under the budget, or a person
+// relabelled it for the agents after the hand-over.
+const SUITE_CHECK = "<!-- agents:suite-check -->";
 const MAX_PARALLEL = Number(process.env.AGENTS_MAX_PARALLEL ?? 3);
 // Where a sandbox on a branch runs. "bind" (the default) bind-mounts its
 // worktree; "isolated" copies the repo in and the commits out, mounting
@@ -546,6 +561,7 @@ function readyTickets(): Ticket[] {
       if (epic?.design) continue; // screens not agreed yet: nothing under it is built until /product-design takes the label off
       if (epic && EPIC_GATE === "epic" && epicBlocked(epic)) continue;
       const suite = kind === "build" && labels.includes(LABEL.suiteRun);
+      if (suite && !suiteTurn(issue, epic)) continue; // over the budget: handed to a person
       tickets.push({
         number: issue.number,
         title: issue.title,
@@ -994,11 +1010,16 @@ async function settleSuite(t: Ticket, commits: number): Promise<boolean> {
 // agent starts, and the agent reads the result from the prompt.
 const HOST_WORKTREE = `${WORKTREES}/host-suite`;
 let hostQueue: Promise<unknown> = Promise.resolve();
-// A suite's `takes` ("25m", "1h") in minutes; 30 when it says nothing usable.
-function takesMinutes(takes: string): number {
-  const m = takes.match(/(\d+)\s*(h|m)/);
-  return m ? Number(m[1]) * (m[2] === "h" ? 60 : 1) : 30;
+// A duration ("25m", "1h", "8h42m"; "30s" counts as a minute) in minutes;
+// undefined when it says nothing usable.
+function minutesOf(text: string): number | undefined {
+  const h = text.match(/(\d+)\s*h/), m = text.match(/(\d+)\s*m/);
+  if (h || m) return Number(h?.[1] ?? 0) * 60 + Number(m?.[1] ?? 0);
+  return /\d\s*s/.test(text) ? 1 : undefined;
 }
+const durationOf = (minutes: number) => minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h${minutes % 60 ? `${minutes % 60}m` : ""}`;
+// A suite's `takes` in minutes; 30 when it says nothing usable.
+const takesMinutes = (takes: string) => minutesOf(takes) ?? 30;
 // Three times `takes`, between 30 minutes and 4 hours: a slow run isn't cut
 // off, a hung one is.
 const hostLimitMinutes = (takes: string) => Math.min(Math.max(takesMinutes(takes) * 3, 30), 240);
@@ -1607,16 +1628,112 @@ function suiteRunsFor(e: { number: number; labels: { name: string }[] }, branch:
     if (ran.has(s.name) || !s.covers.length) continue;
     const touched = changed.filter((f) => s.covers.some((g) => matchesGlob(f, g)));
     if (!touched.length) continue;
-    const labels = [LABEL.suiteRun, s.runsVia === "human" ? LABEL.human : LABEL.build, ...areasOf(e.labels).map((a) => `area:${a}`)];
+    // Filed on the finished branch, so the diff is already the real one: the
+    // time, the risk and the budget's verdict go in the body (see suiteTurn).
+    const time = suiteTime(s);
+    const risk = suiteRisk(s, "origin/main", `origin/${branch}`);
+    const over = s.runsVia !== "human" && SUITE_MAX_MINUTES > 0 && time.minutes > SUITE_MAX_MINUTES;
+    const labels = [LABEL.suiteRun, s.runsVia === "human" || over ? LABEL.human : LABEL.build, ...areasOf(e.labels).map((a) => `area:${a}`)];
+    const needs = over
+      ? `**Needs you:** decide on **${s.name}**: it takes about ${durationOf(time.minutes)}, over the loop's ${durationOf(SUITE_MAX_MINUTES)} limit (\`AGENTS_SUITE_MAX_MINUTES\`), and its risk reads ${risk?.level ?? "unknown"}. ` +
+        `Run it yourself on \`${branch}\` and close this, relabel it \`${LABEL.build}\` (remove \`${LABEL.human}\`) to have the loop run it however long it takes, or close it as not planned to skip it.\n\n`
+      : "";
     const shown = touched.slice(0, 5).map((f) => `\`${f}\``).join(", ") + (touched.length > 5 ? ` and ${touched.length - 5} more` : "");
     gh("issue", "create", "--title", `Run ${s.name}`, "--label", labels.join(","), "--milestone", milestone, "--body",
-      `> *This was generated by AI in the agent loop.*\n\n\`${branch}\` changes files that \`${s.file}\` covers (${shown}), and this epic has no run of **${s.name}** yet. ` +
+      `> *This was generated by AI in the agent loop.*\n\n${needs}\`${branch}\` changes files that \`${s.file}\` covers (${shown}), and this epic has no run of **${s.name}** yet. ` +
       `It runs on the finished epic branch; green closes this ticket, red files bugs under this epic that it then waits on. The epic's PR opens, or merges if it is already open, only once this is closed.\n\n` +
-      `- Suite: \`${s.file}\`\n- Command: \`${s.command}\`\n- Takes: ${s.takes || "?"}\n- Runs via: ${s.runsVia}\n\nPart of #${e.number}.`);
-    log(`epic #${e.number}: filed "Run ${s.name}" (${s.runsVia}); its diff touches ${touched.length} file(s) the suite covers`);
+      `- Suite: \`${s.file}\`\n- Command: \`${s.command}\`\n- Takes: ${s.takes || "?"}\n${time.line}\n${risk?.line ?? "- Risk: unknown (no diff to read it from)"}\n- Runs via: ${s.runsVia}\n\nPart of #${e.number}.\n\n${SUITE_CHECK}`);
+    log(`epic #${e.number}: filed "Run ${s.name}" (${over ? "for a person: over the time limit" : s.runsVia}; risk ${risk?.level ?? "unknown"}); its diff touches ${touched.length} file(s) the suite covers`);
     filed++;
   }
   return filed;
+}
+
+// A suite's last recorded time: the newest closed "Run <suite>" ticket whose
+// report reads "Ran <suite> on <sha>: green in <duration>." (suite-prompt.md).
+// It is measured where the loop runs, so it beats the suite file's `takes`,
+// which a person wrote once; `takes` stands in until a run records one.
+type LastRun = { minutes: number; number: number; on: string; sha: string };
+function lastSuiteRun(name: string): LastRun | undefined {
+  try {
+    const runs = ghJson<{ number: number; title: string; closedAt: string; comments: { body: string }[] }[]>(
+      "issue", "list", "--state", "closed", "--label", LABEL.suiteRun, "--search", `"Run ${name}" in:title`,
+      "--json", "number,title,closedAt,comments", "--limit", "30",
+    ).filter((r) => r.title === `Run ${name}`).sort((a, b) => b.closedAt.localeCompare(a.closedAt));
+    for (const r of runs) for (const c of [...r.comments].reverse()) {
+      const m = c.body.match(/\bRan \S+ on ([0-9a-f]{7,40}): green in ((?:\d+\s*h)?\s*(?:\d+\s*m)?)/);
+      const minutes = m && minutesOf(m[2]);
+      if (m && minutes) return { minutes, number: r.number, on: r.closedAt.slice(0, 10), sha: m[1] };
+    }
+  } catch { /* GitHub can't be asked: `takes` stands in */ }
+  return undefined;
+}
+// How long the suite is expected to take, and the ticket line that says so.
+function suiteTime(s: Suite, last = lastSuiteRun(s.name)): { minutes: number; line: string } {
+  return last
+    ? { minutes: last.minutes, line: `- Last run: ${durationOf(last.minutes)} (#${last.number}, ${last.on})` }
+    : { minutes: takesMinutes(s.takes), line: `- Last run: none recorded; the suite file says it takes ${s.takes || "?"}` };
+}
+
+// How much of what a suite covers changed between two refs: the risk of
+// not running it, read from the diff alone. Tests and docs count apart: they
+// can't break what the suite checks. Low is a small change (or none) to the
+// covered source, high a wide one; the figures are on the ticket either way,
+// because a count can't tell a rename from a model change.
+const NOT_SOURCE = /(^|\/)(tests?|__tests__|e2e|docs?|fixtures)\/|\.(test|spec|bench|benchmark|stories)\.[^/]+$|(^|\/)test_[^/]+\.py$|_test\.(py|go)$|\.mdx?$/;
+type Risk = { level: "low" | "medium" | "high"; line: string };
+function suiteRisk(s: Suite, from: string, to: string): Risk | undefined {
+  let rows: string[];
+  try { rows = git(undefined, "diff", "--numstat", "--no-renames", `${from}...${to}`).split("\n").filter(Boolean); } catch { return undefined; }
+  let files = 0, lines = 0, other = 0;
+  for (const row of rows) {
+    const [added, deleted, file] = row.split("\t");
+    if (!file || !s.covers.some((g) => matchesGlob(file, g))) continue;
+    if (NOT_SOURCE.test(file)) { other++; continue; }
+    files++;
+    lines += (Number(added) || 0) + (Number(deleted) || 0);
+  }
+  const level = !files || (files <= 2 && lines <= 30) ? "low" : files >= 10 || lines >= 300 ? "high" : "medium";
+  const what = files ? `${files} source file(s), ${lines} line(s) changed in what it covers` : "no source file changed in what it covers";
+  return { level, line: `- Risk: ${level} (computed from the diff: ${what}${other ? `, plus ${other} test or doc file(s)` : ""})` };
+}
+
+// A Run ticket's turn has come (it is unblocked and labelled for an agent).
+// The first time, the loop writes on it what is now known and wasn't when
+// the ticket was planned: what the branch really changed in what the suite
+// covers, and how long the last run took. Then the budget decides: under it
+// the loop runs the suite; over it the ticket becomes a person's, who runs
+// it, relabels it for the agents (the loop then runs it, however long), or
+// closes it to skip. Returns whether the loop runs it now.
+function suiteTurn(issue: { number: number; title: string; body: string }, epic?: Epic): boolean {
+  if (issue.body.includes(SUITE_CHECK)) return true;
+  const comments = ghJson<string[]>("issue", "view", String(issue.number), "--json", "comments", "--jq", "[.comments[].body]");
+  if (comments.some((c) => c.includes(SUITE_CHECK))) return true;
+  const base = epic ? epic.branch : "main";
+  tryGit(undefined, "fetch", "--quiet", "origin", "main", base);
+  const s = suitesAt(`origin/${base}`).find((x) => issue.title === `Run ${x.name}`);
+  if (!s) return true; // no such suite on the branch: the agent reports that
+  const last = lastSuiteRun(s.name);
+  const time = suiteTime(s, last);
+  // Under an epic, the epic's own diff; against main, what moved since the last green run.
+  const risk = epic ? suiteRisk(s, "origin/main", `origin/${base}`)
+    : last && tryGit(undefined, "cat-file", "-e", `${last.sha}^{commit}`) ? suiteRisk(s, last.sha, "origin/main") : undefined;
+  const planned = issue.body.match(/^[-*]?\s*Risk:\s*(low|medium|high)\b/im)?.[1].toLowerCase();
+  const riskLine = (risk?.line ?? "- Risk: unknown (no diff to read it from)") + (planned && risk && planned !== risk.level ? `; planned as ${planned}` : "");
+  const over = SUITE_MAX_MINUTES > 0 && time.minutes > SUITE_MAX_MINUTES;
+  const facts = `${time.line}\n${riskLine}\n\n${SUITE_CHECK}`;
+  if (!over) {
+    comment(issue.number, `**${s.name}** runs now, on \`${base}\`.\n\n${facts}`);
+    return true;
+  }
+  comment(issue.number,
+    `**Needs you:** decide on **${s.name}**: it takes about ${durationOf(time.minutes)}, over the loop's ${durationOf(SUITE_MAX_MINUTES)} limit (\`AGENTS_SUITE_MAX_MINUTES\`), and its risk reads ${risk?.level ?? "unknown"}.\n\n` +
+    `- Run it yourself on \`${base}\` (\`${s.command}\`), comment \`Ran ${s.name} on <sha>: green in <duration>.\` and close this.\n` +
+    `- Or have the loop run it, however long it takes: \`gh issue edit ${issue.number} --remove-label ${LABEL.human} --add-label ${LABEL.build}\`\n` +
+    `- Or skip it: \`gh issue close ${issue.number} --reason "not planned"\`\n\n${facts}`);
+  gh("issue", "edit", String(issue.number), "--remove-label", LABEL.build, "--add-label", LABEL.human);
+  log(`#${issue.number}: ${s.name} takes about ${durationOf(time.minutes)}, over the ${SUITE_MAX_MINUTES} min limit; handed to a person (risk ${risk?.level ?? "unknown"})`);
+  return false;
 }
 
 // The commit's verify-epic status: its state ("" when none) and when it was set.

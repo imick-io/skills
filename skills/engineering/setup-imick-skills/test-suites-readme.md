@@ -27,7 +27,7 @@ camera flows that unit tests can't see.
 - **name**: the file's name without `.md`; a Run ticket is titled `Run <name>`.
 - **command**: what runs the suite, from the repo root.
 - **covers**: path globs (`**` crosses folders). A change to any of them makes the suite worth running; a Run ticket is cut when an epic touches one, and the tracker marks the suite stale when `main` moved on one since its last run. List what the suite depends on, not only what it tests: a schema package the app imports belongs here too.
-- **takes**: how long a run takes, measured. For people and for the planner.
+- **takes**: how long a run takes, measured. For people and for the planner. Once a run has recorded its own time (see below), that time is what the loop and the tracker go by, and `takes` only stands in for a suite that never ran.
 - **runs-via**: who can run it.
   - `sandbox`: an agent runs `command` in its sandbox and reads the result.
   - `host`: the agent loop runs `command` on its own machine, at the commit under test, one host suite at a time, and an agent reads the result. For suites that need an emulator, a device or hardware the sandbox lacks: running them here costs nothing, where each GitHub Actions run costs minutes. A host script on macOS should exit 0 only once it reaches its last line: the system bash (3.2) can hand an `EXIT` trap a 0 after a `set -u` failure, and the loop would read a red run as green.
@@ -39,7 +39,20 @@ camera flows that unit tests can't see.
 
 Title `Run <name>`, labels `suite-run` plus `ready-for-agent` (or `ready-for-human`), in the epic's milestone when it belongs to one, blocked by every other ticket of the epic so it runs last, on the finished branch. The agent (or person) runs the suite:
 
-- **green**: closes the ticket with a comment naming the commit tested and linking the run (`Ran <name> on <sha>: green. <link>`). The tracker reads that commit to tell when the suite goes stale.
+- **green**: closes the ticket with a comment naming the commit tested, how long the suite took and the run's link (`Ran <name> on <sha>: green in 39m. <link>`). The tracker reads the commit to tell when the suite goes stale, and the duration is the suite's **last recorded time**.
 - **red**: files one `bug` + `ready-for-agent-debugging` ticket per failure, in the same milestone, and marks the Run ticket blocked by each. It stays open and runs again once they're fixed.
+
+### Time and risk: should it run?
+
+A slow suite is not always worth its hours, so a Run ticket says what a run costs and what skipping it risks, in its body and on the tracker (on the ticket's line in the roadmap, and on the Test suites tab):
+
+- **Last run**: the suite's last recorded time, from the newest green report, or `takes` when none recorded one.
+- **Risk**: `low`, `medium` or `high`, with the reason in a line. `/to-tickets` writes it when it cuts the ticket, from what the slices are meant to change: a forecast. When the ticket's turn comes (every other ticket of the epic is done), the loop comments what the branch really changed in what the suite covers, counted from the diff: no or little covered source changed is low, ten files or 300 lines is high. Tests and docs are counted apart. The count can't tell a rename from a model change, so read the reason and the files, not only the word.
+
+Then the loop's time limit decides who runs it. A suite that takes more than `AGENTS_SUITE_MAX_MINUTES` (60 by default, 0 for no limit, in `.sandcastle/.env`) is never started by the loop on its own: the Run ticket is handed to you (`ready-for-human`) with its time and risk, and you choose:
+
+- **run it yourself**, when and where you want, then comment `Ran <name> on <sha>: green in <duration>.` and close the ticket (or file the bugs, for a red run);
+- **have the loop run it**, however long it takes: `gh issue edit <n> --remove-label ready-for-human --add-label ready-for-agent`;
+- **skip it**: `gh issue close <n> --reason "not planned"`. The epic moves on, and the suite stays stale on the tracker until a run is green.
 
 An epic's PR to `main` only opens once no ticket in its milestone is open, so the epic ships only after its suites passed. A Run ticket outside an epic (started from the tracker when a suite is stale) runs against `main`, and its failures become standalone bugs.
