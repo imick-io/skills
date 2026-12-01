@@ -1,5 +1,24 @@
 # imick-skills
 
+## 1.29.0
+
+### Minor Changes
+
+- [#123](https://github.com/imick-io/skills/pull/123) [`60188b3`](https://github.com/imick-io/skills/commit/60188b3c027e0af49bfeb856b1b6b0087c31351c) Thanks [@imick-io](https://github.com/imick-io)! - **A slow test suite no longer takes the agent loop for the day without you choosing it.** A `Run <suite>` ticket now says what the run costs and what skipping it risks, and the loop stops starting long suites on its own.
+  
+  - **A time limit on suite runs.** The loop only starts a suite that takes up to `AGENTS_SUITE_MAX_MINUTES` (60 by default, `0` for no limit, in `.sandcastle/.env`). A longer one is handed to you (`ready-for-human`) when its turn comes, with three ways on: run it yourself and close the ticket, relabel it `ready-for-agent` to have the loop run it however long it takes, or close it as not planned to skip it. Before, the loop started every `sandbox`, `host` and `workflow` suite, and an 8-hour suite held a slot for 8 hours. **After updating:** restart the loop, and set `AGENTS_SUITE_MAX_MINUTES` if 60 minutes is not your limit (a suite of 75 minutes is now handed to you).
+  - **The last recorded time.** A green report now reads `Ran <name> on <sha>: green in 39m.`. The loop and the tracker go by that measured time; the suite file's `takes` only stands in until a run has recorded one.
+  - **A risk level on every Run ticket.** `/to-tickets` writes `Risk: low|medium|high` with its reason when it cuts the ticket, from what the slices are meant to change. When the ticket's turn comes, the loop comments what the epic's branch really changed in what the suite covers (source files and lines; tests and docs counted apart) and the level that gives, and says so when it differs from the planned one. A Run ticket the loop files itself carries both from the start.
+  - **On the tracker.** A Run ticket's line in the roadmap shows the time (`~` in front when it is still the suite file's figure) and the risk, and a finished one shows what it took. The Test suites tab shows each suite's last recorded time and the risk of its open run.
+  
+  `test-suites/README.md` has a new section, "Time and risk: should it run?"; copy it from the template if your project's README is older.
+
+- [#124](https://github.com/imick-io/skills/pull/124) [`5695fe4`](https://github.com/imick-io/skills/commit/5695fe44a800df4fec30c5dbb2aa5c3b95ef5ccf) Thanks [@imick-io](https://github.com/imick-io)! - **The tracker shows what the loop is doing, above the roadmap.** A new Loop panel lists what the agents are working on, what is next in the queue, and what they can't start, grouped by what holds it.
+  
+  - **Why it sleeps.** Every ticket for an agent that can't start is followed down its blocked-by chain to the issue the chain ends on: a ticket stuck on you, an epic waiting for its design or its merge, a hand-run epic. Each of those is listed with the tickets it holds, most held first, red when the move is yours. With nothing building and nothing ready, the panel reads "Nothing it can start" and that list is the answer.
+  - **The loop's own state**, when the page is built on the machine the loop runs on: building, asleep until when, waiting out a usage limit, backed off after a failure, a stop requested, or not running. It comes from the loop's status file (`.git/agent-loop-status.json`), so the hosted tracker shows the queue without it.
+  - Tickets that only wait on work an agent is already building or about to take are folded under "Later", not counted as blocked.
+
 ## 1.28.0
 
 ### Minor Changes
