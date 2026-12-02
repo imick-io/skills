@@ -13,9 +13,12 @@
 //   node <skill>/scripts/design.mjs page <epic>                   rebuild the review page, print its path
 //
 // Pictures and reviews live under .claude/design-runs/<epic>/<ticket>/round-<k>/,
-// on this machine only. Round 1 photographs every screen in scope; a later round
-// re-photographs only what changed since the round before, so a ticket's latest
-// picture of a screen may sit in an earlier round's folder. JSON goes to stdout; a stop is a `## Heading` and a
+// on this machine only. Round 1 photographs every screen in scope (the ones the
+// ticket names) and is the ticket's one full review; a later round is a
+// re-check, which re-photographs only what the fixes changed, so a ticket's
+// latest picture of a screen may sit in an earlier round's folder. A finding
+// has a scope: the ticket's own holds the ticket, one seen `elsewhere` is
+// published to the ticket that owns it or to the epic, for /verify-epic. JSON goes to stdout; a stop is a `## Heading` and a
 // Markdown reason on stdout with exit code 1.
 
 import { execFileSync } from "node:child_process";
@@ -101,14 +104,68 @@ const latestImages = (ticketDir) => {
   }
   return [...byFile.values()].sort((a, b) => a.file.localeCompare(b.file));
 };
+// A finding is the ticket's own unless the reviewer marked it `elsewhere`.
+const own = (f) => f.scope !== "elsewhere";
 const counts = (review) => ({
-  must: (review?.findings ?? []).filter((f) => f.severity === "must").length,
-  should: (review?.findings ?? []).filter((f) => f.severity !== "must").length,
+  must: (review?.findings ?? []).filter((f) => own(f) && f.severity === "must").length,
+  should: (review?.findings ?? []).filter((f) => own(f) && f.severity !== "must").length,
+  elsewhere: (review?.findings ?? []).filter((f) => !own(f)).length,
 });
-const findingsMd = (review) =>
-  (review?.findings ?? []).length
-    ? review.findings.map((f, i) => `${i + 1}. **${f.severity === "must" ? "must" : "should"}** · ${f.screen}${f.files?.length ? ` (${f.files.map((x) => `\`${x}\``).join(", ")})` : ""}\n   - What: ${f.issue}\n   - Fix: ${f.fix}`).join("\n")
+const findingsMd = (review, keep = own) =>
+  (review?.findings ?? []).filter(keep).length
+    ? review.findings.filter(keep).map((f, i) => `${i + 1}. **${f.severity === "must" ? "must" : "should"}** · ${f.screen}${f.files?.length ? ` (${f.files.map((x) => `\`${x}\``).join(", ")})` : ""}\n   - What: ${f.issue}\n   - Fix: ${f.fix}`).join("\n")
     : "No findings.";
+
+// The epic's other open tickets: what a reviewer checks a finding against
+// before calling it this ticket's.
+const siblings = (t) => {
+  try {
+    return ghJson("issue", "list", "--state", "open", "--milestone", t.epic.milestone, "--json", "number,title", "--limit", "200")
+      .filter((i) => i.number !== t.number && i.number !== t.epic.number);
+  } catch {
+    return [];
+  }
+};
+const siblingsMd = (t) => {
+  const list = siblings(t);
+  return list.length ? list.map((i) => `- #${i.number} ${i.title}`).join("\n") : "None.";
+};
+
+// Findings seen outside the ticket, from every round, each posted once: on
+// the open ticket that owns the screen when the reviewer named one, else on
+// the epic, marked for /verify-epic. Returns how many were posted now.
+const ELSEWHERE = "<!-- design-elsewhere -->";
+const publishElsewhere = (t) => {
+  const ticketDir = join(RUNS, String(t.epic.number), String(t.number));
+  const sentFile = join(ticketDir, "elsewhere.json");
+  const sent = new Set(readJson(sentFile) ?? []);
+  const fresh = [];
+  for (const k of rounds(ticketDir)) {
+    for (const f of readJson(join(ticketDir, `round-${k}`, "review.json"))?.findings ?? []) {
+      const key = `${f.screen}\n${f.issue}`;
+      if (own(f) || sent.has(key)) continue;
+      sent.add(key);
+      fresh.push(f);
+    }
+  }
+  if (!fresh.length) return 0;
+  const open = new Set(siblings(t).map((i) => i.number));
+  const owned = new Map();
+  const rest = [];
+  for (const f of fresh) {
+    if (f.owner && open.has(f.owner)) owned.set(f.owner, [...(owned.get(f.owner) ?? []), f]);
+    else rest.push(f);
+  }
+  const md = (list) => findingsMd({ findings: list }, () => true);
+  for (const [n, list] of owned) {
+    gh("issue", "comment", String(n), "--body", `${AI_NOTE}\n\n## Design findings from #${t.number}'s review\n\nThe design reviewer saw these while reviewing #${t.number} (${t.title}). They are on screens this ticket owns, so they were left for it:\n\n${md(list)}`);
+  }
+  if (rest.length) {
+    gh("issue", "comment", String(t.epic.number), "--body", `${AI_NOTE}\n\n## Design findings outside #${t.number}\n\nThe design reviewer saw these while reviewing #${t.number} (${t.title}), on screens or in behaviour that ticket didn't ask for and didn't change. They were not fixed there. \`/verify-epic\` checks each one on the finished epic and files what still shows.\n\n${md(rest)}\n\n${ELSEWHERE}`);
+  }
+  writeFileSync(sentFile, JSON.stringify([...sent]));
+  return fresh.length;
+};
 
 const designRefs = () => {
   const refs = [];
@@ -141,7 +198,7 @@ const buildPage = (epic) => {
       const src = relative(epicDir, join(from, f)).split("\\").join("/");
       return `<figure><a href="${esc(src)}"><img loading="lazy" src="${esc(src)}" alt="${esc(cap)}"></a><figcaption>${esc(cap)}</figcaption></figure>`;
     }).join("");
-    const list = (review?.findings ?? []).map((f) => `<li class="${f.severity === "must" ? "must" : "should"}"><b>${esc(f.severity === "must" ? "must" : "should")}</b> ${esc(f.screen)}: ${esc(f.issue)} <span>Fix: ${esc(f.fix)}</span></li>`).join("");
+    const list = (review?.findings ?? []).map((f) => `<li class="${own(f) && f.severity === "must" ? "must" : "should"}"><b>${esc(!own(f) ? `elsewhere${f.owner ? ` (#${f.owner})` : ""}` : f.severity === "must" ? "must" : "should")}</b> ${esc(f.screen)}: ${esc(f.issue)} <span>Fix: ${esc(f.fix)}</span></li>`).join("");
     const missed = (shots?.missed ?? []).map((m) => `<li>${esc(m.screen)}${m.state ? ` (${esc(m.state)})` : ""}: ${esc(m.why)}</li>`).join("");
     return `<section id="t${n}"><h2>#${n} ${esc(title)}</h2><p class="meta">Round ${k} of ${ks.length} · <span class="${c.must ? "bad" : "ok"}">${esc(verdict)}</span></p>${review?.summary ? `<p>${esc(review.summary)}</p>` : ""}${list ? `<ul class="findings">${list}</ul>` : ""}${missed ? `<details><summary>Not photographed</summary><ul>${missed}</ul></details>` : ""}<div class="grid">${pics || "<p>No pictures.</p>"}</div></section>`;
   }).join("\n");
@@ -164,7 +221,17 @@ nav a{margin-right:12px;color:inherit}
 
 const firstScope = (path, base) => {
   const changed = run("git", ["-C", path, "diff", "--name-only", `${base}...HEAD`]).out || "(no changed files found)";
-  return `A screen is in scope when the ticket names it, or when the ticket's commits touch it:\n\n\`\`\`\n${changed}\n\`\`\``;
+  return [
+    "The screens in scope are **the ones the ticket names**, and no others, however many its commits reach.",
+    "",
+    "A ticket that names none (tokens, a shared component, a refactor, a rename): the component gallery or preview route when the recipe or `DESIGN.md` names one, else **up to four** real screens that show what changed, chosen to differ from each other. Not every screen that uses it: the finished epic is judged as a whole by `/verify-epic`.",
+    "",
+    "The files its commits touch, to help you find them:",
+    "",
+    "```",
+    changed,
+    "```",
+  ].join("\n");
 };
 
 // Round 2 and 3 re-photograph only what the fixes could have changed.
@@ -186,7 +253,7 @@ const laterScope = (path, prev) => {
     changed,
     "```",
     "",
-    "3. **every screen of the previous round** when a change reaches code that many screens share (the design system's components or tokens, a layout or the app's shell): a shared change can break a screen nobody touched.",
+    "3. when a change reaches code that many screens share (the design system's components or tokens, a layout or the app's shell): the component gallery or preview route when there is one, else two screens that use it. Not every screen: `/verify-epic` judges the finished epic as a whole.",
     "",
     "Use the previous round's plan, names and states for each picture you retake. A screen the previous round missed and the fixes now make reachable is in scope too.",
   ].join("\n");
@@ -240,7 +307,7 @@ const commands = {
     let previous = "";
     if (kind === "review" && round > 1) {
       const prev = roundDir(t, round - 1);
-      previous = `4. The previous round's review, \`${join(prev, "review.json")}\`: check that each of its \`must\` findings is fixed in this round's pictures. One that is not stays a \`must\`. This round re-photographed only what changed since then (the fixes' screens and the pictures the findings named); the previous round's other pictures stand as reviewed. Judge every picture here in full, as in round 1: a fix that broke something else on its screen is a finding.`;
+      previous = `4. The previous round's review, \`${join(prev, "review.json")}\`. **This round is a re-check, not a second review.** It re-photographed only what changed since then (the fixes' screens and the pictures the findings named); the previous round's other pictures stand as reviewed. Check that each of the previous round's \`must\` findings of scope \`ticket\` is fixed in this round's pictures: one that is not stays a \`must\`. Beyond those, a new \`must\` for the ticket is allowed in one case only: a fix broke something on a screen in this round's pictures (say which fix). Anything else you see is a \`should\`, or scope \`elsewhere\`.`;
     }
     const review = kind === "fix" ? readJson(join(dir, "review.json")) : undefined;
     if (kind === "fix" && !review) stop(`Round ${round} has no review.json to fix from.`);
@@ -248,7 +315,7 @@ const commands = {
       .replaceAll("{{ISSUE}}", String(t.number)).replaceAll("{{TITLE}}", t.title).replaceAll("{{ROUND}}", String(round))
       .replaceAll("{{WORKTREE}}", path).replaceAll("{{BRANCH}}", t.branch).replaceAll("{{DIR}}", dir)
       .replaceAll("{{CAPTURE_DOC}}", CAPTURE_DOC).replaceAll("{{SCOPE}}", scope)
-      .replaceAll("{{DESIGN_REFS}}", designRefs()).replaceAll("{{PREVIOUS}}", previous)
+      .replaceAll("{{DESIGN_REFS}}", designRefs()).replaceAll("{{PREVIOUS}}", previous).replaceAll("{{SIBLINGS}}", kind === "review" ? siblingsMd(t) : "")
       .replaceAll("{{FINDINGS}}", findingsMd(review)).replaceAll("{{BODY}}", t.body);
     process.stdout.write(text + "\n");
   },
@@ -296,7 +363,8 @@ const commands = {
     const missed = (shots?.missed ?? []).length ? `\n\nNot photographed:\n${shots.missed.map((m) => `- ${m.screen}${m.state ? ` (${m.state})` : ""}: ${m.why}`).join("\n")}` : "";
     const body = `${AI_NOTE}\n\n## Design review\n\n${head} ${pictures} screenshots reviewed.${review?.summary ? `\n\n${review.summary}` : ""}\n\n${review ? findingsMd(review) : ""}${missed}\n\nThe pictures are on the machine that ran it: \`${relative(top, page)}\`.`;
     gh("issue", "comment", String(n), "--body", body);
-    json({ published: Number(n), round: k, ...c, page });
+    const sent = publishElsewhere(t);
+    json({ published: Number(n), round: k, ...c, elsewherePosted: sent, page });
   },
 
   page([n]) {

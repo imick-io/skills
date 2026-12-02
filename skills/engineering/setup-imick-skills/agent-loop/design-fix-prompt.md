@@ -9,9 +9,11 @@ A design critic photographed the screens of issue #{{ISSUE}}, built on branch `{
 ## What to do
 
 - Fix **every** `must` finding. Fix each `should` finding unless it needs a decision the ticket doesn't make.
+- Fix **only** these findings. They were sorted before they reached you: what the critic saw outside this ticket went to the ticket that owns it, and the finished epic is reviewed as a whole. Something else you notice on the way is not yours to fix here; say it in your last message.
+- Change how the screens look, not what they do. When a finding can't be closed without changing behaviour, data, a rule or what a test asserts about them, leave it and say why in your last message: the next round hands it to a person.
 - Fix the cause, not the picture: when a finding is about a shared component, change the component so every screen gets it.
 - Compose from `DESIGN.md`'s shared components and tokens. Add no one-off styles.
-- Look at each screen you changed before finishing: run the app (as `docs/agents/design-capture.md` says, when it exists) and open it with `agent-browser` or Playwright, at the width and theme the finding names.
+- Look at each screen you changed before finishing: run the app (as `docs/agents/design-capture.md` says, when it exists) and open it with `agent-browser` or Playwright, at the width and theme the finding names. Only those screens: the next round photographs them again. Use the recipe's own capture command and the browser already installed in the sandbox: don't download one.
 - Keep to the ticket's scope: `gh issue view {{ISSUE}}` has it.
 - Run the typecheck and the tests your fixes can reach (the test files of the changed code, and those that import it), in the foreground with a time limit, and leave them green. Don't run the whole suite.
 - Commit to `{{BRANCH}}`, one commit per coherent fix. Don't push, merge other branches, open PRs or touch the issue.
