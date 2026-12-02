@@ -13,6 +13,8 @@ The pictures are in `{{DIR}}` (`shots.json` maps each file to its screen, route,
 ## What to do
 
 - Fix **every** `must` finding. Fix each `should` finding unless it needs a decision the ticket does not make; say which you left and why.
+- Fix **only** these findings. They were sorted before they reached you: what the reviewer saw outside this ticket went to the ticket that owns it, and the finished epic is reviewed as a whole. Something else you notice on the way is not yours to fix here; put it in your report.
+- Change how the screens look, not what they do. When a finding can't be closed without changing behaviour, data, a rule or what a test asserts about them, leave it and say why in your report.
 - Fix the cause, not the picture: when a finding is about a shared component, change the component so every screen gets it.
 - Build from the project's shared components and tokens, as the ticket and its epic require. Add no one-off styles.
 - Keep to the ticket's scope.

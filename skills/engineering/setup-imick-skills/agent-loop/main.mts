@@ -71,7 +71,8 @@
 //      the others branch off `main`.
 //   4. Execute + review: one Docker sandbox per ticket, running /implement or
 //      /debug-and-fix, then design rounds when the ticket changes what people
-//      see (see DESIGN_ROUNDS), then a review pass. Each ticket is its own job: the
+//      see (see DESIGN_ROUNDS: one review of the ticket's own screens, then
+//      re-checks of its fixes), then a review pass. Each ticket is its own job: the
 //      pass doesn't wait for it, and the loop passes again as soon as one
 //      lands, so a free slot is refilled without waiting for a whole batch.
 //   5. Land: epic tickets merge into the epic branch and close; the others
@@ -242,10 +243,25 @@ const VERIFY_SKIP = (process.env.AGENTS_VERIFY_SKIP ?? ".sandcastle/**,.claude/*
   .split(",").map((g) => g.trim()).filter(Boolean);
 // Design rounds, as in /run-design-epic: in a project with a DESIGN.md, a
 // ticket whose diff touches AGENTS_DESIGN_FILES is photographed and judged by
-// an agent that didn't build it, between its build and its code review. A
-// `must` finding sends it to a fix and another round, up to
-// AGENTS_DESIGN_ROUNDS (0 turns the rounds off); one still open after the last
-// round hands the ticket to a person, its work kept on its branch.
+// an agent that didn't build it, between its build and its code review.
+//   - Round 1 is the review: the screens the ticket names (or a sample, for a
+//     ticket that names none), judged in full. The critic sorts each finding:
+//     the ticket's own (it asked for it, or its commits caused it), or seen
+//     `elsewhere`. Only a `must` of the ticket's own holds the ticket: it goes
+//     to a fix, kept to those findings.
+//   - Every later round is a re-check: only the findings' screens and the
+//     ones the fix touched are photographed again, and it can only close a
+//     finding, keep it open, or report what the fix broke. So the list
+//     shrinks, where a second full review would start a new one.
+//   - Findings seen elsewhere are never fixed in this ticket. One an open
+//     ticket of the epic owns is commented there; the rest are listed on the
+//     epic (marked DESIGN_ELSEWHERE) for /verify-epic, which judges every
+//     screen of the finished epic once and files what still shows.
+// AGENTS_DESIGN_ROUNDS caps the rounds (0 turns them off); a must-fix still
+// open after the last one hands the ticket to a person, its work kept on its
+// branch. A ticket that comes back after a hand-back, or whose rounds a
+// restart cut short, picks up with a re-check of what was open, not a new
+// review (when this machine still has its record in DESIGN_SHOTS).
 const DESIGN_ROUNDS = Number(process.env.AGENTS_DESIGN_ROUNDS ?? 3);
 const DESIGN_FILES = (process.env.AGENTS_DESIGN_FILES ?? "*.tsx,*.jsx,*.vue,*.svelte,*.astro,*.css,*.scss")
   .split(",").map((g) => g.trim()).filter(Boolean);
@@ -253,8 +269,8 @@ const NOT_SCREENS = ["*.test.*", "*.spec.*", "*.stories.*"];
 // Each round's screenshots are copied out of the sandbox to this folder, on
 // the loop's machine only (never committed), so you can see what the critic
 // saw: index.html there shows every ticket's verdict, findings and pictures.
-// A ticket that passed keeps its last round only; one handed back keeps them
-// all. A ticket closed for AGENTS_DESIGN_KEEP_DAYS loses its folder at the
+// A ticket that passed keeps its review and its last re-check; one handed
+// back keeps every round. A ticket closed for AGENTS_DESIGN_KEEP_DAYS loses its folder at the
 // loop's next start.
 const DESIGN_SHOTS = ".sandcastle/design";
 const DESIGN_PAGE = `${DESIGN_SHOTS}/index.html`;
@@ -262,6 +278,9 @@ const DESIGN_KEEP_DAYS = Number(process.env.AGENTS_DESIGN_KEEP_DAYS ?? 7);
 // Marks a design hand-back's comment. Fast mode's unblocking may send the
 // first one back to the agents; from the second on, the ticket waits for you.
 const DESIGN_HAND_BACK = "<!-- design-hand-back -->";
+// Marks a comment listing findings a design critic saw outside its ticket:
+// /verify-epic reads them on the epic and checks each on the finished branch.
+const DESIGN_ELSEWHERE = "<!-- design-elsewhere -->";
 const LIMIT_SLEEP_MINUTES = Number(process.env.AGENTS_LIMIT_SLEEP_MINUTES ?? 60);
 // The longest suite the loop runs on its own (test-suites/README.md). A Run
 // ticket whose suite takes more is handed to a person, with its time and
@@ -937,7 +956,7 @@ async function work(t: Ticket, epicPath?: string) {
     // branch, and a rebuild after the person's answer starts from it.
     gh("issue", "edit", String(t.number), "--remove-label", whoLabel(t), "--add-label", LABEL.human);
     // Fast mode would answer a ready-for-human ticket and send it back to be
-    // built, three more rounds each time. It gets one such retry: a second
+    // built, with its re-checks again each time. It gets one such retry: a second
     // design hand-back is asked of you, and waits for your comment.
     const issue = ghJson<{ labels: { name: string }[]; comments: { body: string }[] }>("issue", "view", String(t.number), "--json", "labels,comments");
     const handBacks = issue.comments.filter((c) => c.body.includes(DESIGN_HAND_BACK)).length;
@@ -1059,10 +1078,23 @@ function runOnHost(t: Ticket, suite: Suite, sha: string): Promise<Record<string,
 
 const designSchema = z.object({
   shots: z.number(),
-  findings: z.array(z.object({ screen: z.string(), severity: z.enum(["must", "should"]), issue: z.string(), fix: z.string() })),
+  findings: z.array(z.object({
+    screen: z.string(),
+    severity: z.enum(["must", "should"]),
+    // The ticket's own, or seen elsewhere; a critic that leaves it out, or a
+    // record from before the split, means the ticket's own.
+    scope: z.enum(["ticket", "elsewhere"]).catch("ticket"),
+    owner: z.number().int().positive().nullish().catch(undefined), // the open ticket an `elsewhere` finding belongs to
+    issue: z.string(),
+    fix: z.string(),
+  })),
   summary: z.string(),
 });
 type DesignReview = z.infer<typeof designSchema>;
+type Finding = DesignReview["findings"][number];
+const ownFinding = (f: Finding) => f.scope !== "elsewhere";
+// What holds a ticket: a must-fix of its own.
+const blocking = (f: Finding) => f.severity === "must" && ownFinding(f);
 // The critic's last <design> tag, or nothing when it gave none that parses.
 function designVerdict(stdout: string): DesignReview | undefined {
   const raw = [...stdout.matchAll(/<design>([\s\S]*?)<\/design>/g)].at(-1)?.[1].trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n\s*```$/, "$1");
@@ -1072,7 +1104,7 @@ function designVerdict(stdout: string): DesignReview | undefined {
     return undefined;
   }
 }
-const findingsMd = (findings: DesignReview["findings"]) =>
+const findingsMd = (findings: Finding[]) =>
   findings.map((f, i) => `${i + 1}. **${f.severity}** · ${f.screen}\n   - What: ${f.issue}\n   - Fix: ${f.fix}`).join("\n");
 
 // The round's pictures, from the sandbox's /tmp to DESIGN_SHOTS on the host:
@@ -1096,21 +1128,24 @@ async function keepPictures(box: sandcastle.Sandbox, t: Ticket, round: number): 
 }
 
 type DesignStatus = "passed" | "fixing" | "handed back" | "not reviewed";
-type DesignRecord = { number: number; title: string; round: number; status: DesignStatus; summary: string; findings: DesignReview["findings"]; at: string };
+// `head` is the branch's commit when the record was written: where a re-check
+// that picks the ticket up later diffs from.
+type DesignRecord = { number: number; title: string; round: number; status: DesignStatus; summary: string; findings: Finding[]; at: string; head?: string };
 const roundsIn = (dir: string) =>
   readdirSync(dir).map((d) => Number(d.match(/^round-(\d+)$/)?.[1])).filter(Boolean).sort((a, b) => a - b);
 const escHtml = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
 // Where a ticket's design review stands, written beside its pictures, and the
 // page rebuilt. Like the pictures, it never holds the ticket up.
-function recordDesign(t: Ticket, round: number, status: DesignStatus, review?: DesignReview, summary = review?.summary ?? "") {
+function recordDesign(t: Ticket, round: number, status: DesignStatus, review?: DesignReview, summary = review?.summary ?? "", head?: string) {
   try {
     const dir = `${DESIGN_SHOTS}/${t.number}`;
     mkdirSync(dir, { recursive: true });
     if (!existsSync(`${DESIGN_SHOTS}/.gitignore`)) writeFileSync(`${DESIGN_SHOTS}/.gitignore`, "*\n");
-    const record: DesignRecord = { number: t.number, title: t.title, round, status, summary, findings: review?.findings ?? [], at: new Date().toISOString() };
+    const record: DesignRecord = { number: t.number, title: t.title, round, status, summary, findings: review?.findings ?? [], at: new Date().toISOString(), ...(head ? { head } : {}) };
     writeFileSync(`${dir}/review.json`, JSON.stringify(record, null, 2));
-    if (status === "passed") for (const k of roundsIn(dir)) if (k < round) rmSync(`${dir}/round-${k}`, { recursive: true, force: true });
+    // Round 1 holds every screen; a re-check only the ones it photographed again.
+    if (status === "passed") for (const k of roundsIn(dir)) if (k > 1 && k < round) rmSync(`${dir}/round-${k}`, { recursive: true, force: true });
     writeDesignPage();
   } catch (error) {
     log(`#${t.number}: design review page not updated: ${String(error).slice(0, 200)}`);
@@ -1128,10 +1163,12 @@ function writeDesignPage() {
   const sections = records.map((r) => {
     const ks = roundsIn(`${DESIGN_SHOTS}/${r.number}`);
     const last = ks.at(-1);
-    const must = r.findings.filter((f) => f.severity === "must").length;
-    const list = r.findings.map((f) => `<li class="${f.severity}"><b>${f.severity}</b> ${escHtml(f.screen)}: ${escHtml(f.issue)} <span>Fix: ${escHtml(f.fix)}</span></li>`).join("");
+    const mine = r.findings.filter(ownFinding);
+    const must = mine.filter(blocking).length;
+    const parked = r.findings.length - mine.length;
+    const list = r.findings.map((f) => `<li class="${ownFinding(f) ? f.severity : "should"}"><b>${ownFinding(f) ? f.severity : `elsewhere${f.owner ? ` (#${f.owner})` : ""}`}</b> ${escHtml(f.screen)}: ${escHtml(f.issue)} <span>Fix: ${escHtml(f.fix)}</span></li>`).join("");
     const earlier = ks.slice(0, -1).map((k) => `<details><summary>Round ${k}</summary><div class="grid">${figures(r.number, k)}</div></details>`).join("");
-    return `<section id="t${r.number}"><h2><a href="${issueUrl(r.number)}">#${r.number}</a> ${escHtml(r.title)}</h2><p class="meta"><span class="${r.status === "passed" ? "ok" : "bad"}">${r.status}</span> · round ${r.round}${r.findings.length ? ` · ${must} must, ${r.findings.length - must} should` : ""} · ${r.at.slice(0, 16).replace("T", " ")} UTC</p>${r.summary ? `<p>${escHtml(r.summary)}</p>` : ""}${list ? `<ul class="findings">${list}</ul>` : ""}<div class="grid">${last ? figures(r.number, last) : "<p>No pictures.</p>"}</div>${earlier}</section>`;
+    return `<section id="t${r.number}"><h2><a href="${issueUrl(r.number)}">#${r.number}</a> ${escHtml(r.title)}</h2><p class="meta"><span class="${r.status === "passed" ? "ok" : "bad"}">${r.status}</span> · round ${r.round}${r.findings.length ? ` · ${must} must, ${mine.length - must} should${parked ? `, ${parked} elsewhere` : ""}` : ""} · ${r.at.slice(0, 16).replace("T", " ")} UTC</p>${r.summary ? `<p>${escHtml(r.summary)}</p>` : ""}${list ? `<ul class="findings">${list}</ul>` : ""}<div class="grid">${last ? figures(r.number, last) : "<p>No pictures.</p>"}</div>${earlier}</section>`;
   }).join("\n");
   writeFileSync(DESIGN_PAGE, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Design reviews</title><style>
 :root{color-scheme:light dark;--bg:#f6f6f4;--fg:#1c1c1a;--mut:#666;--line:#ddd;--card:#fff;--bad:#b3323f;--ok:#0c7a5c}
@@ -1168,21 +1205,109 @@ function changesScreens(t: Ticket): boolean {
   return files.some((f) => DESIGN_FILES.some((g) => matchesGlob(f, g)) && !NOT_SCREENS.some((g) => matchesGlob(f, g)));
 }
 
+// The epic's other open tickets: what the critic checks a finding against
+// before calling it this ticket's, and where an `elsewhere` finding can go.
+function siblingsOf(t: Ticket): Map<number, string> {
+  if (!t.epic) return new Map();
+  try {
+    const open = ghJson<{ number: number; title: string }[]>("issue", "list", "--state", "open", "--milestone", t.epic.milestone, "--json", "number,title", "--limit", "100");
+    return new Map(open.filter((i) => i.number !== t.number && i.number !== t.epic!.number).map((i) => [i.number, i.title]));
+  } catch {
+    return new Map();
+  }
+}
+
+// Where a ticket's rounds stopped short of a verdict: handed back with
+// must-fix findings open, or cut off while fixing them (a loop restart). The
+// rounds pick up from there with a re-check. Nothing when this machine has no
+// such record, or the branch no longer holds the commit it was written at (it
+// was rebuilt from scratch): the ticket then gets a review, as a new one does.
+function designResume(t: Ticket): { round: number; status: DesignStatus; findings: Finding[]; head: string } | undefined {
+  try {
+    const r = JSON.parse(readFileSync(`${DESIGN_SHOTS}/${t.number}/review.json`, "utf8")) as DesignRecord;
+    const findings = r.findings.filter(blocking);
+    if ((r.status !== "handed back" && r.status !== "fixing") || !r.head || !findings.length) return undefined;
+    if (!tryGit(undefined, "merge-base", "--is-ancestor", r.head, t.branch)) return undefined;
+    return { round: r.round, status: r.status, findings, head: r.head };
+  } catch {
+    return undefined;
+  }
+}
+
+// Findings the critic saw outside the ticket, sent where they'll be acted on
+// and never fixed here: on the open ticket that owns the screen when the
+// critic named one, else on the epic for /verify-epic (on the ticket itself
+// when it has no epic). Each finding once per ticket run; a failed comment
+// never holds the ticket up.
+function routeElsewhere(t: Ticket, findings: Finding[], siblings: Map<number, string>, routed: Set<string>) {
+  const fresh = findings.filter((f) => {
+    const key = `${f.screen}\n${f.issue}`;
+    if (routed.has(key)) return false;
+    routed.add(key);
+    return true;
+  });
+  if (!fresh.length) return;
+  try {
+    const owned = new Map<number, Finding[]>();
+    const rest: Finding[] = [];
+    for (const f of fresh) {
+      if (f.owner && siblings.has(f.owner)) owned.set(f.owner, [...(owned.get(f.owner) ?? []), f]);
+      else rest.push(f);
+    }
+    for (const [n, list] of owned) {
+      comment(n, `## Design findings from #${t.number}'s review\n\nThe design critic saw these while reviewing #${t.number} (${t.title}). They are on screens this ticket owns, so they were left for it:\n\n${findingsMd(list)}`);
+    }
+    if (rest.length) {
+      const where = t.epic
+        ? "They were not fixed there. `/verify-epic` checks each one on the finished epic and files what still shows."
+        : "They were not fixed here: file the ones worth doing.";
+      comment(t.epic?.number ?? t.number, `## Design findings outside #${t.number}\n\nThe design critic saw these while reviewing #${t.number} (${t.title}), on screens or in behaviour that ticket didn't ask for and didn't change. ${where}\n\n${findingsMd(rest)}\n\n${DESIGN_ELSEWHERE}`);
+    }
+    log(`#${t.number}: ${fresh.length} design finding(s) outside the ticket: ${owned.size ? `${fresh.length - rest.length} to ${[...owned.keys()].map((n) => `#${n}`).join(", ")}` : ""}${owned.size && rest.length ? ", " : ""}${rest.length ? `${rest.length} to ${t.epic ? `epic #${t.epic.number}` : "the ticket"}` : ""}`);
+  } catch (error) {
+    log(`#${t.number}: findings outside the ticket weren't posted: ${String(error).slice(0, 200)}`);
+  }
+}
+
 // The design rounds of one built ticket, in its sandbox. Returns why the
 // ticket goes to a person, or nothing when it goes on to the code review:
 // passed, or not photographed (the app wouldn't run in the sandbox), which is
 // said on the issue and left to verify-epic.
 async function designRounds(box: sandcastle.Sandbox, t: Ticket): Promise<string | undefined> {
   if (!changesScreens(t)) return undefined;
-  const args = { ISSUE: String(t.number), TITLE: t.title, BRANCH: t.branch, BASE: t.epic ? `origin/${t.epic.branch}` : "origin/main" };
-  let open: DesignReview["findings"] = [];
-  for (let round = 1; round <= DESIGN_ROUNDS; round++) {
+  const base = t.epic ? `origin/${t.epic.branch}` : "origin/main";
+  const siblings = siblingsOf(t);
+  const args = { ISSUE: String(t.number), TITLE: t.title, BRANCH: t.branch, BASE: base };
+  const critics = { ...args, SIBLINGS: siblings.size ? [...siblings].map(([n, title]) => `- #${n} ${title}`).join("\n") : "None." };
+  // The branch's commit inside the sandbox, or "" when it can't be read.
+  const head = async () => {
+    try {
+      const out = await box.exec("git rev-parse HEAD");
+      return out.exitCode === 0 ? out.stdout.trim() : "";
+    } catch {
+      return "";
+    }
+  };
+  const resume = designResume(t);
+  let open: Finding[] = resume?.findings ?? [];
+  let since = resume?.head ?? "";
+  const first = resume ? resume.round + 1 : 1;
+  // A ticket back from a hand-back gets its re-checks again; one a restart
+  // cut short gets what was left of them, and one at least.
+  const last = !resume ? DESIGN_ROUNDS : resume.status === "handed back" ? resume.round + Math.max(1, DESIGN_ROUNDS - 1) : Math.max(DESIGN_ROUNDS, first);
+  if (resume) log(`#${t.number}: design picks up at round ${first} with a re-check of ${open.length} must-fix finding(s) (${resume.status} at round ${resume.round})`);
+  const routed = new Set<string>();
+  for (let round = first; round <= last; round++) {
+    const recheck = open.length > 0;
+    const dir = `/tmp/design-${t.number}/round-${round}`;
     const critic = await box.run({
       name: `#${t.number} design ${round}`,
       maxIterations: 1,
       agent: sandcastle.claudeCode(PLANNER), // judging pictures is the planner's kind of work; the fixes are the worker's
-      promptFile: "./.sandcastle/design-review-prompt.md",
-      promptArgs: { ...args, ROUND: String(round), DIR: `/tmp/design-${t.number}/round-${round}`, PREVIOUS: open.length ? findingsMd(open) : "None: this is the first round." },
+      promptFile: recheck ? "./.sandcastle/design-recheck-prompt.md" : "./.sandcastle/design-review-prompt.md",
+      promptArgs: recheck
+        ? { ...critics, ROUND: String(round), DIR: dir, PREVIOUS: findingsMd(open), SINCE: since || base }
+        : { ...critics, ROUND: String(round), DIR: dir },
     });
     const review = designVerdict(critic.stdout);
     const kept = await keepPictures(box, t, round);
@@ -1190,7 +1315,7 @@ async function designRounds(box: sandcastle.Sandbox, t: Ticket): Promise<string 
     if (!review?.shots) {
       const why = review?.summary ?? "the design critic gave no verdict";
       if (open.length) {
-        recordDesign(t, round, "handed back", { shots: 0, findings: open, summary: `Round ${round} couldn't photograph the screens (${why}); these findings from round ${round - 1} are unchecked.` });
+        recordDesign(t, round, "handed back", { shots: 0, findings: open, summary: `Round ${round} couldn't photograph the screens (${why}); these findings from round ${round - 1} are unchecked.` }, undefined, await head());
         comment(t.number, `**Needs you:** look at this ticket's screens: ${open.length} must-fix design finding(s) were never re-checked.\n\n## Design review\n\nRound ${round} couldn't photograph the screens (${why}), with these findings from round ${round - 1} unchecked:\n\n${findingsMd(open)}\n\nThe work is on \`${t.branch}\`. Relabel \`${whoLabel(t)}\` once you've looked.\n\n${DESIGN_HAND_BACK}`);
         return `design review: round ${round} not photographed, ${open.length} must-fix finding(s) unchecked`;
       }
@@ -1199,27 +1324,32 @@ async function designRounds(box: sandcastle.Sandbox, t: Ticket): Promise<string 
       log(`#${t.number}: design not reviewed: ${why.slice(0, 200)}`);
       return undefined;
     }
-    open = review.findings.filter((f) => f.severity === "must");
-    const rest = review.findings.length - open.length;
+    const mine = review.findings.filter(ownFinding);
+    const parked = review.findings.length - mine.length;
+    routeElsewhere(t, review.findings.filter((f) => !ownFinding(f)), siblings, routed);
+    open = mine.filter(blocking);
+    const rest = mine.length - open.length;
+    const aside = parked ? ` ${parked} finding(s) outside this ticket went to ${t.epic ? `the ticket that owns them or epic #${t.epic.number}` : "a comment below"}, and don't hold it.` : "";
     if (!open.length) {
       recordDesign(t, round, "passed", review);
-      comment(t.number, `## Design review\n\n**Passed** in round ${round}, on ${review.shots} screenshot(s)${rest ? `, with ${rest} smaller finding(s) left` : ""}. ${review.summary}${rest ? `\n\n${findingsMd(review.findings)}` : ""}${pictures}`);
+      comment(t.number, `## Design review\n\n**Passed** in round ${round}, on ${review.shots} screenshot(s)${rest ? `, with ${rest} smaller finding(s) left` : ""}. ${review.summary}${aside}${rest ? `\n\n${findingsMd(mine)}` : ""}${pictures}`);
       log(`#${t.number}: design passed in round ${round}`);
       return undefined;
     }
-    if (round === DESIGN_ROUNDS) {
-      recordDesign(t, round, "handed back", review);
-      comment(t.number, `**Needs you:** say what to do about ${open.length} must-fix design finding(s) still open after ${round} round(s).\n\n## Design review\n\n**${open.length} must-fix finding(s) still open** after ${round} round(s), on ${review.shots} screenshot(s). ${review.summary}\n\n${findingsMd(review.findings)}\n\nThe work is on \`${t.branch}\`. Comment what to do (or fix it there), then relabel \`${whoLabel(t)}\`.${pictures}\n\n${DESIGN_HAND_BACK}`);
+    if (round === last) {
+      recordDesign(t, round, "handed back", review, undefined, await head());
+      comment(t.number, `**Needs you:** say what to do about ${open.length} must-fix design finding(s) still open after ${round} round(s).\n\n## Design review\n\n**${open.length} must-fix finding(s) still open** after ${round} round(s), on ${review.shots} screenshot(s). ${review.summary}${aside}\n\n${findingsMd(mine)}\n\nThe work is on \`${t.branch}\`. Comment what to do (or fix it there), then relabel \`${whoLabel(t)}\`: the next round re-checks these findings against your answer.${pictures}\n\n${DESIGN_HAND_BACK}`);
       return `design review: ${open.length} must-fix finding(s) open after ${round} round(s)`;
     }
-    recordDesign(t, round, "fixing", review);
-    log(`#${t.number}: design round ${round}: ${open.length} must, ${rest} should; fixing`);
+    since = await head();
+    recordDesign(t, round, "fixing", review, undefined, since);
+    log(`#${t.number}: design round ${round}${recheck ? " (re-check)" : ""}: ${open.length} must, ${rest} should${parked ? `, ${parked} elsewhere` : ""}; fixing`);
     await box.run({
       name: `#${t.number} design fix ${round}`,
       maxIterations: 20,
       agent: sandcastle.claudeCode(WORKER),
       promptFile: "./.sandcastle/design-fix-prompt.md",
-      promptArgs: { ...args, ROUND: String(round), FINDINGS: findingsMd(review.findings) },
+      promptArgs: { ...args, ROUND: String(round), FINDINGS: findingsMd(mine) },
     });
   }
   return undefined;

@@ -11,6 +11,8 @@ argument-hint: "<epic number> [--force]"
 
 A **design round** is: capture the screens, have a fresh reviewer judge the pictures, fix what it found. The builder never grades its own screens.
 
+The reviewer sorts every finding. One that is the **ticket's own** (the ticket asked for it, or its work caused it) holds the ticket and goes to the fix. One it saw **elsewhere** (already so before the ticket, or a change to what a screen does) is never fixed in this ticket: `design publish` posts it on the open ticket that owns the screen, or on the epic for `/verify-epic`, which judges every screen of the finished epic once. Round 1 is the ticket's one full review; rounds 2 and 3 only re-check the fixes.
+
 Two scripts, both run from the repo root:
 
 - `run-epic` means `node <this skill>/../run-epic/scripts/run-epic.mjs`.
@@ -37,11 +39,11 @@ Do `/run-epic`'s section 0, then:
    1. `design round <ticket> 1` makes the round's folder.
    2. **Capture.** Dispatch one subagent with `design prompt capture <ticket> 1`. Then `design captured <ticket> 1`: `images: 0` means nothing could be photographed. Note "not captured" with the agent's reason for the final report, skip to step 5, and go on. A dirty worktree is listed in `worktreeDirty`: have the subagent clean it before continuing.
    3. **Review.** Dispatch a **new** subagent with `design prompt review <ticket> 1`. It writes `review.json`. Never give it the builder's report.
-   4. `design verdict <ticket> 1`: `pass: true` (no `must` finding) ends the rounds. A non-empty `unseen` means the reviewer skipped pictures: dispatch the review again, once.
-4. **Fix, then round 2, then round 3.** While the verdict is `pass: false` and the round is below 3: dispatch one subagent with `design prompt fix <ticket> <round>`, then run the next round (capture, review, verdict) the same way. A later round is a **re-check**: its capture prompt re-photographs only the pictures the findings named and the screens the fixes changed (every screen again when a fix reaches shared components), and its reviewer judges those in full, with the earlier round's other pictures standing. Three rounds is the cap: `pass: false` after round 3 is a hand-back, `run-epic handback <ticket> "design review: <the open must findings, one line>"`, after `design publish <ticket>` so the findings are on the issue.
+   4. `design verdict <ticket> 1`: `pass: true` (no `must` finding of the ticket's own; `elsewhere` counts the ones passed on) ends the rounds. A non-empty `unseen` means the reviewer skipped pictures: dispatch the review again, once.
+4. **Fix, then round 2, then round 3.** While the verdict is `pass: false` and the round is below 3: dispatch one subagent with `design prompt fix <ticket> <round>`, then run the next round (capture, review, verdict) the same way. A later round is a **re-check**: its capture prompt re-photographs only the pictures the findings named and the screens the fixes changed (the component gallery, or two screens, when a fix reaches shared components), and its reviewer says which findings are closed and what a fix broke, with the earlier round's other pictures standing. It raises no other new `must`. Three rounds is the cap: `pass: false` after round 3 is a hand-back, `run-epic handback <ticket> "design review: <the open must findings, one line>"`, after `design publish <ticket>` so the findings are on the issue.
 5. **Code review.** `run-epic prompt review <ticket>`, one subagent, as there. This is where the project's slow suites (the whole browser suite) run, once for the ticket: the fix subagents run only the tests their change reaches.
 6. **Checkpoint.** `design checkpoint <ticket>` prints `true` for a ticket whose body has a `Design checkpoint` heading. Then: `design page <epic>`, open the page for the user, say in three lines what was built and what the reviewer still lists, and **wait for their answer**. Changes they ask for are one more fix: write them to the round's `review.json` as `must` findings, dispatch the fix prompt, capture again, and ask again. Land only on their yes.
-7. `design publish <ticket>`, then `run-epic land <ticket>`.
+7. `design publish <ticket>` (the ticket's findings on its issue; the ones seen elsewhere on their ticket or on the epic, each once), then `run-epic land <ticket>`.
 8. One line for the final report: landed, in how many rounds, with how many `should` findings left; or handed back, and why.
 
 ## 2. When the frontier is empty
