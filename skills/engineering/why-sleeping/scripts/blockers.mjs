@@ -9,6 +9,8 @@
 // When the project's loop is new enough, it also asks the loop: its status
 // file (what it's doing, what's backed off) and its dry run (what its next
 // pass would do), so a [loop] move is one the loop itself would make.
+// It says the loop is on a ticket only when this project's loop says so (its
+// status and claims files): an assignee alone is not a loop at work.
 
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
@@ -26,6 +28,11 @@ const json = (cmd, args) => {
   const out = run(cmd, args);
   try { return out ? JSON.parse(out) : null; } catch { return null; }
 };
+// The loop belongs to the project's main checkout. Started from a subfolder
+// or one of its worktrees, read that checkout: its loop, its status files.
+const mainCheckout = run("git", ["worktree", "list", "--porcelain"])?.match(/^worktree (.+)$/m)?.[1];
+if (mainCheckout && existsSync(mainCheckout)) process.chdir(mainCheckout);
+const when = (d) => d.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 const clock = (d) => d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
 // ---- The loop itself: anything here outranks the queue
@@ -38,10 +45,14 @@ const TRIAGE = ["1", "true", "yes"].includes((setting("AGENTS_TRIAGE") ?? "").to
 if (!existsSync(".sandcastle/main.mts")) health.push("agent loop not installed (/setup-imick-skills)");
 if (!run("docker", ["info", "--format", "{{.ServerVersion}}"])) health.push("Docker is not running: start Docker Desktop");
 const here = process.cwd();
+// A loop process counts only when it runs in this project: by its working
+// folder, or, where that can't be read, by this checkout's lock file.
+const cwdOf = (pid) => (run("lsof", ["-a", "-d", "cwd", "-p", pid, "-Fn"]) ?? "").split("\n").find((l) => l.startsWith("n"))?.slice(1) || run("readlink", [`/proc/${pid}/cwd`]);
+const lockPid = existsSync(".sandcastle/loop.pid") ? readFileSync(".sandcastle/loop.pid", "utf8").trim() : "";
 const loopPids = (run("ps", ["-Ao", "pid=,command="]) ?? "").split("\n")
   // node running the loop itself: not an editor or a shell naming the file, nor a dry run
   .filter((l) => /^\s*\d+\s+\S*node\s.*\.sandcastle\/main\.mts/.test(l) && !/--dry-run/.test(l)).map((l) => l.trim().split(/\s+/)[0])
-  .filter((pid) => (run("lsof", ["-a", "-d", "cwd", "-p", pid, "-Fn"]) ?? "").split("\n").find((l) => l.startsWith("n"))?.slice(1) === here);
+  .filter((pid) => { const cwd = cwdOf(pid); return cwd ? cwd === here : pid === lockPid; });
 const running = loopPids.length > 0;
 if (existsSync(".sandcastle/STOP")) health.push("a stop was requested (.sandcastle/STOP): the loop exits after its in-flight work");
 let lastRun; // when a sandbox last wrote its log: the loop's last sign of life
@@ -71,6 +82,17 @@ if (running && gitDir && existsSync(join(gitDir, "agent-loop-status.json"))) {
     if (loopPids.includes(String(read.pid))) status = read;
   } catch { /* being rewritten: do without */ }
 }
+// What the loop holds: the tickets it claimed, the epics it's planning. With
+// the status file, this is what tells a ticket the loop is building from one
+// that is only assigned.
+let held = null;
+if (running && gitDir && existsSync(join(gitDir, "agent-loop-held.json"))) {
+  try {
+    const read = JSON.parse(readFileSync(join(gitDir, "agent-loop-held.json"), "utf8"));
+    if (loopPids.includes(String(read.pid))) held = read;
+  } catch { /* being rewritten: do without */ }
+}
+const loopHolds = (n) => Boolean(status?.building?.includes(n) || held?.claims?.some((c) => c.number === n));
 // Without one, the launch agent's log (docs/mac-setup.md) says whether the
 // loop is in its idle sleep, and until when. A loop started by hand logs to its terminal only.
 let asleep = status?.state === "asleep" && status.until ? { since: new Date(status.at), until: new Date(status.until) } : undefined;
@@ -121,13 +143,32 @@ const gist = (n) => {
 
 // Branches a sandbox left checked out in the loop's worktrees.
 const loopWorktrees = new Map();
+const checkedOut = new Map(); // branch -> the checkout it's in, loop worktree or not
 for (const block of (run("git", ["worktree", "list", "--porcelain"]) ?? "").split("\n\n")) {
   const path = block.match(/^worktree (.+)$/m)?.[1];
   const branch = block.match(/^branch refs\/heads\/(.+)$/m)?.[1];
+  if (path && branch) checkedOut.set(branch, path);
   if (path && branch && resolvePath(path).includes("/.sandcastle/worktrees/")) loopWorktrees.set(branch, path);
 }
 const ticketBranch = (i) => epicOf(i) ? `agent/issue-${i.number}` : `${is(i, "ready-for-agent-debugging") ? "fix" : "feat"}/${i.number}`;
 const buildCmd = (i) => `/claim ${i.number}\`, then \`${is(i, "ready-for-agent-debugging") ? "/debug-and-fix" : "/implement"} #${i.number}`;
+// What is known about a claim the loop doesn't hold: when it was made, and
+// where its branch stands. Facts for the person to judge by, nothing inferred.
+const lastAssigned = (n) => {
+  const at = run("gh", ["api", `repos/${repo}/issues/${n}/events`, "--paginate", "--jq", '[.[] | select(.event == "assigned") | .created_at] | last // ""'])?.split("\n").filter(Boolean).at(-1);
+  return at ? new Date(at) : undefined;
+};
+const claimFacts = (i, assigned) => {
+  const branch = ticketBranch(i);
+  const commit = run("git", ["log", "-1", "--format=%cI", branch, "--"]);
+  const pushed = run("git", ["rev-parse", "--verify", "-q", `refs/remotes/origin/${branch}`]);
+  const loopHas = [...new Set([...(status?.building ?? []), ...(held?.claims ?? []).map((c) => c.number)])];
+  return [
+    assigned ? `assigned ${when(assigned)}` : "",
+    `the loop (pid ${loopPids.join(", ")}) holds ${loopHas.length ? loopHas.map((x) => `#${x}`).join(", ") : "no ticket"}`,
+    commit ? `\`${branch}\`: last commit ${when(new Date(commit))}, ${pushed ? "on origin" : "not pushed"}, ${checkedOut.has(branch) ? `checked out in ${checkedOut.get(branch)}` : "not checked out"}` : `no local branch \`${branch}\``,
+  ].filter(Boolean).join("; ");
+};
 const conflictFor = (e) => issues.find((x) => x.title === `Resolve conflicts between ${branchOf(e)} and main`);
 
 // The next move on one open issue, or what it waits on in turn. Returns one of:
@@ -170,8 +211,17 @@ function step(n) {
     return agent(`triage ${t(i)}`, `/triage ${n}`, undefined, TRIAGE && running);
   if (i.assignees.length) {
     const who = i.assignees.map((a) => a.login);
-    if (!who.includes(me)) return { progress: `@${who.join(", @")} is on it` };
-    if (running) return { progress: "the loop (or you) is building it" };
+    if (!who.includes(me)) return { progress: `assigned to @${who.join(", @")}: the loop leaves it to them` };
+    if (loopHolds(n)) return { progress: "the loop is building it" };
+    // A loop too old to write a status file can't say what it holds.
+    if (running && !status) return { progress: "assigned to you, and a loop is running that doesn't report what it holds: it or you" };
+    if (running) {
+      const assigned = lastAssigned(n);
+      if (assigned && Date.now() - assigned.getTime() < 3 * 60_000) return { progress: `claimed ${clock(assigned)}: the loop hasn't reported it yet, or you just took it` };
+      // Assigned, and this project's loop says it isn't building it: every pass skips it.
+      return agent(`clear the claim on ${t(i)}, unless you or a loop on another machine is building it: it's assigned to you, the loop running here doesn't hold it, and skips it`,
+        `gh issue edit ${n} --remove-assignee ${me}`, claimFacts(i, assigned));
+    }
     return agent(`${t(i)} is claimed by you but no loop is running: finish it here, or unassign it for the loop`, `/claim ${n}\` (resumes it) or \`gh issue edit ${n} --remove-assignee ${me}`);
   }
   const b = blockers(n);
@@ -206,7 +256,9 @@ function epicStep(e) {
   if (is(e, "needs-briefing")) return you(`brief ${t(e)}`, `/brief ${n}`);
   if (is(e, "needs-design")) return you(`design ${t(e)}: nothing is planned or built on it until its screens are agreed`, `/product-design ${n}`);
   if (is(e, "agent:planning") && !running) return agent(`clear the stuck \`agent:planning\` label on ${t(e)}: no loop is running`, `gh issue edit ${n} --remove-label agent:planning`);
-  if (is(e, "agent:planning")) return { progress: "the loop is planning it" };
+  if (is(e, "agent:planning") && held && !held.planning?.includes(n))
+    return agent(`clear the \`agent:planning\` label on ${t(e)}, unless a loop on another machine is planning it: the loop running here isn't, and skips it`, `gh issue edit ${n} --remove-label agent:planning`);
+  if (is(e, "agent:planning")) return { progress: held ? "the loop is planning it" : "labelled agent:planning, and a loop is running" };
   const items = inMilestone(e);
   const m = milestones.get(e.milestone?.title);
   if (!items.length && m?.closed_issues > 0 && branch) return agent(`open and verify the PR for ${t(e)}: every ticket is done`, `/verify-epic\` once the PR is up`, undefined, true);
