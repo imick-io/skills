@@ -18,6 +18,8 @@ Run [scripts/blockers.mjs](./scripts/blockers.mjs) from the repo root: `node <th
 
 When the project's loop is new enough, the script also asks the loop itself. Its status file says what the loop is doing: asleep until when, building what, which jobs are backed off after failing, and why the last pass started nothing. Its dry run (`npm run agents -- --dry-run`) says what its next pass would do. A `[loop]` mark then means the loop's own reading agrees. A move the loop wouldn't make loses the mark. A job the loop has backed off becomes agent work: find out why it keeps failing. The dry run reads the whole queue, so the script can take a minute or two.
 
+The script reads the loop of this project only: a loop process counts when it runs in the project's main checkout, wherever you start the script. It says the loop is building a ticket only when that loop says so, in its status and claims files. A ticket that is assigned while the running loop doesn't hold it is a claim nobody may be working: the loop skips it on every pass. The script lists clearing it as agent work, with what is known (when it was assigned, what the loop holds, where its branch stands), since you or a loop on another machine may be the one building it.
+
 The script ranks each list by how much held work a move frees, and lists what's already being built. It takes fast and supersonic modes into account: what the loop decides on its own there is agent work.
 
 Read a line further only when the script can't settle it, such as a failing check whose cause you need to name.
@@ -36,6 +38,7 @@ Reply in this shape and nothing else. No recap of the loop, no "it has nothing t
 1. **<move>** → <link>. <what it asks, in a few words>. Frees <numbers>.
 ```
 
+- Say only what the script printed. The loop's state is the one in its first line (asleep until when, building what, not running). An "In progress" line is the loop's own word, or says it can't tell: repeat it as written, and never turn "assigned" into "being built".
 - Put a loop problem first only when there is one (Docker down, the loop not running, asleep with agent work waiting, a stop requested).
 - At most five moves per list, most freed first, one line each. Say how many more there are, if any.
 - An empty list gets one line: "none". When both are empty, the queue is truly empty, and the next brief is the way to give the agents work (`/brief <n>`).
