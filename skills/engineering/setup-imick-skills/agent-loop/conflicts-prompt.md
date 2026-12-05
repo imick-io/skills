@@ -1,6 +1,6 @@
 # TASK
 
-Resolve the conflicts of merging `main` into the epic branch `{{EPIC_BRANCH}}` (epic #{{EPIC}}, ticket #{{ISSUE}}).
+Resolve the conflicts of merging `{{BASE}}` into the epic branch `{{EPIC_BRANCH}}` (epic #{{EPIC}}, ticket #{{ISSUE}}). `{{BASE}}` is the branch the epic merges into: `main`, or its version's branch; where the steps below say main, read `{{BASE}}`.
 
 You run inside the agent loop, unattended, on branch `{{BRANCH}}`. Its last commit is that merge, committed **with its conflict markers in place**, in:
 
