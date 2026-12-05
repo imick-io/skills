@@ -79,7 +79,11 @@
 //      get a PR with "Fixes #n". An epic with no open tickets left gets its
 //      PR to main ("Closes #epic"), unless its diff touches what a suite in
 //      test-suites/ covers and no "Run <suite>" ticket ran: that ticket is
-//      filed first, and the PR waits for it.
+//      filed first, and the PR waits for it. With AGENTS_SUITES=version no
+//      epic runs a suite: its PR never waits for one, and once the last epic
+//      of a version (the `version:*` label) is closed, the loop files one
+//      epic for that version holding a Run ticket, against main, for every
+//      suite that went stale.
 //   6. Verify: an epic PR whose milestone is empty is checked with
 //      /verify-epic, once per commit, beside the tickets; its failures become tickets that the
 //      next pass picks up, and its status feeds the epic-gate merge check. A
@@ -287,6 +291,16 @@ const LIMIT_SLEEP_MINUTES = Number(process.env.AGENTS_LIMIT_SLEEP_MINUTES ?? 60)
 // risk on it: a day-long run holds a slot for the day, and nobody chose it.
 // 0 turns the limit off.
 const SUITE_MAX_MINUTES = Number(process.env.AGENTS_SUITE_MAX_MINUTES ?? 60);
+// When the slow suites run. "epic" (the default): every epic whose diff
+// touches what a suite covers gets a Run ticket, and its PR waits for it.
+// "version": no epic runs a suite, so nothing slow stands between a finished
+// epic and its PR; the suites run once per version instead, against main,
+// when the last epic carrying that `version:*` label is closed (see
+// versionSuites). For a product that is live and ships version by version:
+// faster epics, at the price of finding a regression a version late.
+const SUITES = process.env.AGENTS_SUITES === "version" ? "version" : "epic";
+// Marks, in its body, the epic that holds a version's suite runs.
+const VERSION_SUITES = "<!-- agents:version-suites -->";
 // Marks a Run ticket the loop has checked against the real diff and the
 // budget (in the body of one it filed, else in a comment). A ticket that
 // comes back to the queue with it runs: it was under the budget, or a person
@@ -580,6 +594,7 @@ function readyTickets(): Ticket[] {
       if (epic?.design) continue; // screens not agreed yet: nothing under it is built until /product-design takes the label off
       if (epic && EPIC_GATE === "epic" && epicBlocked(epic)) continue;
       const suite = kind === "build" && labels.includes(LABEL.suiteRun);
+      if (suite && epic && SUITES === "version") { skipEpicSuite(issue); continue; }
       if (suite && !suiteTurn(issue, epic)) continue; // over the budget: handed to a person
       tickets.push({
         number: issue.number,
@@ -1632,6 +1647,9 @@ function milestoneState(epic: Epic): string {
 // epic itself. Then its PR to main goes up (once), and every new commit on it
 // is verified once. Returns the number of verifications run.
 async function verifyEpics(): Promise<number> {
+  if (SUITES === "version") {
+    try { versionSuites(); } catch (error) { log(`version suites: ${String(error).slice(0, 300)}`); }
+  }
   const epics = ghJson<{ number: number; title: string; body: string; labels: { name: string }[]; milestone: { title: string } | null }[]>(
     "issue", "list", "--state", "open", "--label", LABEL.epic, "--json", "number,title,body,labels,milestone", "--limit", "100",
   );
@@ -1658,6 +1676,11 @@ async function verifyEpic(e: { number: number; title: string; body: string; labe
   if (!branch || !milestone || !tryGit(undefined, "ls-remote", "--exit-code", "--heads", "origin", branch)) return 0;
   const items = ghJson<{ number: number; title: string; state: string; body: string; labels: { name: string }[] }[]>("issue", "list", "--state", "all", "--milestone", milestone, "--json", "number,title,state,body,labels", "--limit", "300")
     .filter((i) => i.number !== e.number && !i.labels.some((l) => l.name === LABEL.backlog) && !isConflictTicket(i));
+  // By version, an epic runs no suite: a Run ticket cut under it (at planning,
+  // or for a person) is closed here, so it never holds the epic's PR.
+  if (SUITES === "version") for (const i of items) {
+    if (i.state === "OPEN" && i.labels.some((l) => l.name === LABEL.suiteRun)) { skipEpicSuite(i); i.state = "CLOSED"; }
+  }
   if (!items.length || items.some((i) => i.state === "OPEN")) return 0; // not planned yet, or still building (backlog items don't count)
   // Planned means charted or specified. A milestone holding only bugs is an
   // epic nobody planned (its mockup got verified, #12), not one that is done.
@@ -1748,6 +1771,7 @@ function parseSuite(text: string, file: string): Suite | undefined {
 // PR waits for it: a Run ticket is an open ticket like any other. Returns
 // how many were filed.
 function suiteRunsFor(e: { number: number; labels: { name: string }[] }, branch: string, milestone: string, items: { title: string }[]): number {
+  if (SUITES === "version") return 0; // the suites run once per version, on main: nothing to file, nothing to wait for
   tryGit(undefined, "fetch", "--quiet", "origin", "main", branch);
   const suites = suitesAt(`origin/${branch}`);
   if (!suites.length) return 0;
@@ -1777,6 +1801,102 @@ function suiteRunsFor(e: { number: number; labels: { name: string }[] }, branch:
     filed++;
   }
   return filed;
+}
+
+// AGENTS_SUITES=version: a Run ticket under an epic is skipped, not run.
+function skipEpicSuite(issue: { number: number; title: string }) {
+  gh("issue", "close", String(issue.number), "--reason", "not planned", "--comment",
+    `> *This was generated by AI in the agent loop.*\n\nSkipped: here the slow suites run once per version, against \`main\`, not in every epic (\`AGENTS_SUITES=version\`). ` +
+    `**${issue.title.replace(/^Run /, "")}** runs when the last epic of this version is closed.`);
+  log(`#${issue.number}: "${issue.title}" closed as not planned; the suites run once per version (AGENTS_SUITES=version)`);
+}
+
+// v1 < v1.1 < v1.10 < v2: a version label's parts, compared as numbers.
+const versionParts = (v: string) => v.replace(/^v/i, "").split(".").map((n) => Number(n) || 0);
+function versionCmp(a: string, b: string): number {
+  const x = versionParts(a), y = versionParts(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] ?? 0) - (y[i] ?? 0); if (d) return d; }
+  return 0;
+}
+
+// AGENTS_SUITES=version: the suites of a finished version. A version is
+// finished when every epic carrying its `version:*` label is closed (parked
+// `backlog` epics don't count). Then, once per version, the loop files a
+// **suites epic**: an epic with no branch, in a milestone of its own, with
+// one Run ticket per suite that is stale on main (what it covers moved since
+// its last green run, or it never ran). With no branch its Run tickets are
+// standalone: they test main, and their failures become bugs in the same
+// milestone. The suites epic is closed when nothing else in its milestone is
+// open. Only the latest finished version gets one: turning the setting on
+// doesn't dig up every version shipped before.
+const versionChecked = new Set<string>(); // finished versions with nothing stale, at this main: not looked at again
+function versionSuites() {
+  const epics = ghJson<{ number: number; title: string; state: string; body: string; labels: { name: string }[]; milestone: { title: string } | null }[]>(
+    "issue", "list", "--state", "all", "--label", LABEL.epic, "--json", "number,title,state,body,labels,milestone", "--limit", "500",
+  );
+  const versions = new Map<string, typeof epics>();
+  for (const e of epics) {
+    const v = e.labels.find((l) => l.name.startsWith("version:"))?.name.slice(8);
+    if (v) versions.set(v, [...(versions.get(v) ?? []), e]);
+  }
+  // Suites epics first: one whose runs are all done is closed.
+  for (const list of versions.values()) for (const e of list) {
+    if (e.state !== "OPEN" || !e.body.includes(VERSION_SUITES) || !e.milestone) continue;
+    const rest = ghJson<{ number: number; state: string }[]>("issue", "list", "--state", "all", "--milestone", e.milestone.title, "--json", "number,state", "--limit", "300").filter((i) => i.number !== e.number);
+    if (!rest.length || rest.some((i) => i.state === "OPEN")) continue;
+    gh("issue", "close", String(e.number), "--comment", `> *This was generated by AI in the agent loop.*\n\nEvery run in milestone **${e.milestone.title}** is closed.`);
+    log(`suites epic #${e.number} closed: every run of its version is done`);
+  }
+  const finished = [...versions].filter(([, list]) => {
+    const built = list.filter((e) => !e.body.includes(VERSION_SUITES) && !e.labels.some((l) => l.name === LABEL.backlog));
+    return built.length > 0 && built.every((e) => e.state !== "OPEN");
+  }).map(([v]) => v).sort(versionCmp);
+  const version = finished.at(-1);
+  if (!version) return;
+  // A suites epic on this version or a later one: this version's runs were filed (or the next one's cover them).
+  if ([...versions].some(([v, list]) => versionCmp(v, version) >= 0 && list.some((e) => e.body.includes(VERSION_SUITES)))) return;
+
+  tryGit(undefined, "fetch", "--quiet", "origin", "main");
+  const head = git(undefined, "rev-parse", "origin/main");
+  if (versionChecked.has(`${version}@${head}`)) return;
+  const open = new Set(ghJson<{ title: string }[]>("issue", "list", "--state", "open", "--label", LABEL.suiteRun, "--json", "title", "--limit", "100").map((i) => i.title));
+  const stale: { s: Suite; last?: LastRun; touched: string[] }[] = [];
+  for (const s of suitesAt("origin/main")) {
+    if (!s.covers.length || open.has(`Run ${s.name}`)) continue; // a run of it is already waiting
+    const last = lastSuiteRun(s.name);
+    if (!last || !tryGit(undefined, "cat-file", "-e", `${last.sha}^{commit}`)) { stale.push({ s, touched: [] }); continue; } // never ran green
+    const touched = git(undefined, "diff", "--name-only", `${last.sha}...origin/main`).split("\n").filter((f) => f && s.covers.some((g) => matchesGlob(f, g)));
+    if (touched.length) stale.push({ s, last, touched });
+  }
+  if (!stale.length) { versionChecked.add(`${version}@${head}`); log(`version ${version} is finished and no suite is stale on main: no runs to file`); return; }
+
+  const titles = gh("api", `repos/${repo}/milestones?state=all&per_page=100`, "--paginate", "--jq", ".[].title").split("\n");
+  const next = Math.max(0, ...titles.map((t) => Number(t.match(/^(\d+):/)?.[1] ?? 0))) + 1;
+  const milestone = `${String(next).padStart(2, "0")}: ${version} / Slow suites`;
+  gh("api", "--method", "POST", `repos/${repo}/milestones`, "-f", `title=${milestone}`);
+  const url = gh("issue", "create", "--title", `Slow suites on main after ${version}`, "--label", `${LABEL.epic},version:${version}`, "--milestone", milestone, "--body",
+    `> *This was generated by AI in the agent loop.*\n\n**Branch:** none, the suites run on \`main\`\n\n## Destination\n\n` +
+    `Every epic of **${version}** is closed, and none of them ran the slow suites of \`test-suites/\` (\`AGENTS_SUITES=version\`). ` +
+    `Each suite that is stale on \`main\` runs once here: green closes its Run ticket, red files bugs in this milestone that the Run ticket then waits on. ` +
+    `${version} is checked when this epic is closed; the loop closes it once nothing else in its milestone is open.\n\n` +
+    `## Runs\n\n${stale.map(({ s }) => `- Run ${s.name}`).join("\n")}\n\n${VERSION_SUITES}`).trim();
+  const epic = Number(url.split("/").pop());
+  for (const { s, last, touched } of stale) {
+    const time = suiteTime(s, last);
+    const risk = last ? suiteRisk(s, last.sha, "origin/main") : undefined;
+    const over = s.runsVia !== "human" && SUITE_MAX_MINUTES > 0 && time.minutes > SUITE_MAX_MINUTES;
+    const needs = over
+      ? `**Needs you:** decide on **${s.name}**: it takes about ${durationOf(time.minutes)}, over the loop's ${durationOf(SUITE_MAX_MINUTES)} limit (\`AGENTS_SUITE_MAX_MINUTES\`). ` +
+        `Run it yourself on \`main\` and close this, relabel it \`${LABEL.build}\` (remove \`${LABEL.human}\`) to have the loop run it however long it takes, or close it as not planned to skip it.\n\n`
+      : "";
+    const why = last
+      ? `\`main\` changed ${touched.length} file(s) that \`${s.file}\` covers since its last green run (#${last.number}, ${last.on})`
+      : `\`${s.file}\` has no green run on record`;
+    gh("issue", "create", "--title", `Run ${s.name}`, "--label", [LABEL.suiteRun, s.runsVia === "human" || over ? LABEL.human : LABEL.build].join(","), "--milestone", milestone, "--body",
+      `> *This was generated by AI in the agent loop.*\n\n${needs}${version} is finished: ${why}. It runs on \`main\`; green closes this ticket, red files bugs in this milestone that it then waits on.\n\n` +
+      `- Suite: \`${s.file}\`\n- Command: \`${s.command}\`\n- Takes: ${s.takes || "?"}\n${time.line}\n${risk?.line ?? "- Risk: unknown (no earlier green run to read a diff from)"}\n- Runs via: ${s.runsVia}\n\nPart of #${epic}.\n\n${SUITE_CHECK}`);
+  }
+  log(`version ${version} is finished: filed suites epic #${epic} with ${stale.length} run(s) on main (${stale.map(({ s }) => s.name).join(", ")})`);
 }
 
 // A suite's last recorded time: the newest closed "Run <suite>" ticket whose

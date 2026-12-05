@@ -2400,7 +2400,7 @@
       "role": "what",
       "kind": "What",
       "means": "Run a slow suite from test-suites/ on a finished branch; green closes it, red files bugs it waits on",
-      "setBy": "/to-tickets, or the loop before an epic's PR",
+      "setBy": "/to-tickets, or the loop before an epic's PR; with AGENTS_SUITES=version, the loop when a version's last epic is closed",
       "next": "The loop runs it last in the epic (or against main), and the epic's PR waits for it"
     },
     {

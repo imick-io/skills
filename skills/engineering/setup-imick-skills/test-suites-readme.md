@@ -56,3 +56,14 @@ Then the loop's time limit decides who runs it. A suite that takes more than `AG
 - **skip it**: `gh issue close <n> --reason "not planned"`. The epic moves on, and the suite stays stale on the tracker until a run is green.
 
 An epic's PR to `main` only opens once no ticket in its milestone is open, so the epic ships only after its suites passed. A Run ticket outside an epic (started from the tracker when a suite is stale) runs against `main`, and its failures become standalone bugs.
+
+## Once per version, not in every epic
+
+Running each suite in every epic finds a regression in the epic that caused it, and costs each epic its suites' hours. Once a product is live and ships version by version, you can trade that for speed: `AGENTS_SUITES=version` in `.sandcastle/.env`.
+
+- **No epic runs a suite.** `/to-tickets` cuts no Run ticket, the loop files none for an epic's diff, and it closes as not planned any Run ticket it finds under an epic. An epic's PR opens as soon as its build tickets are closed.
+- **The suites run when a version is finished**: when the last epic carrying its `version:<v>` label is closed (parked `backlog` epics don't count). The loop then files a **suites epic**, "Slow suites on main after \<v\>", in a milestone of its own, with one Run ticket for each suite that is stale on `main` (what it covers moved since its last green run, or it never ran). Nothing is filed when no suite is stale.
+- **They run on `main`.** The suites epic has no branch, so its Run tickets work like any Run ticket outside an epic: green closes the ticket, red files bugs in the same milestone that it then waits on. The loop closes the suites epic once nothing else in its milestone is open: that is when the version is checked.
+- **The price**: a regression is found after the whole version merged, not in its epic, so it takes longer to trace, and `main` carries a version's epics on the per-PR tests alone until the runs are green. Release a version after its suites epic is closed, not before.
+
+To check sooner, file a Run ticket by hand or from the tracker's Test suites tab: outside an epic it runs at once, whatever the setting. Only the latest finished version gets a suites epic, so turning the setting on doesn't file runs for every version shipped before.
