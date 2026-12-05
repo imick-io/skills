@@ -56,3 +56,20 @@ Then the loop's time limit decides who runs it. A suite that takes more than `AG
 - **skip it**: `gh issue close <n> --reason "not planned"`. The epic moves on, and the suite stays stale on the tracker until a run is green.
 
 An epic's PR to `main` only opens once no ticket in its milestone is open, so the epic ships only after its suites passed. A Run ticket outside an epic (started from the tracker when a suite is stale) runs against `main`, and its failures become standalone bugs.
+
+## Once per version, on a version branch
+
+Running each suite in every epic finds a regression in the epic that caused it, and costs each epic its suites' hours. Once a product is live and ships version by version, you can trade that for speed: `AGENTS_SUITES=version` in `.sandcastle/.env`. A version (the epics carrying one `version:<v>` label) is then built on its own branch and reaches `main` in one piece, after its suites ran.
+
+- **A version branch.** For a version with open epics and none closed yet, the loop cuts `version/<v>` from `main` and files the version's **suites epic** ("\<v\>: the slow suites, then main"), whose branch is the version branch. From then on every epic of that version branches from `version/<v>` and its PR merges into it, not into `main`. The loop keeps the version branch on top of `main`; a conflict becomes a conflict ticket of the suites epic.
+- **No epic runs a suite.** `/to-tickets` cuts no Run ticket, the loop files none for the epic's diff, and it closes as not planned any Run ticket it finds under an epic of the version. The epic's PR opens as soon as its build tickets are closed.
+- **The suites run when the version is finished**: when its last epic is closed (parked `backlog` epics don't count). Each suite that is stale on the version branch (what it covers moved since its last green run, or it never ran) gets a Run ticket under the suites epic. It runs on `version/<v>`; green closes it, red files bugs in the suites epic's milestone, fixed on the version branch.
+- **Then `main`.** When nothing in the suites epic's milestone is open, the loop opens the PR from `version/<v>` to `main` and asks you to merge it. The loop never merges it, whatever the mode: that merge is the release, and it closes the suites epic.
+- **The price.** Nothing of the version is on `main` (or deployed from it) until the whole version is done; a step that waits for an epic to "reach main" waits for the version. A regression is found after the last epic, not in its own, so it takes longer to trace.
+
+Before turning it on:
+
+- **CI**: workflows that run on pull requests to `main` must also run on `version/**` (`on.pull_request.branches: [main, "version/**"]`), or an epic's PR to its version branch has no checks.
+- **A version already landing on `main`** (one of its epics is closed) stays as it was: per-epic runs, PRs to `main`. To move it over, file its suites epic by hand: labels `epic` and `version:<v>`, a milestone of its own, and a body with `` `version/<v>` `` and the marker `<!-- agents:version-suites -->`.
+
+A Run ticket outside an epic still runs at once against `main`, whatever the setting.

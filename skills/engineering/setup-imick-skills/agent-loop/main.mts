@@ -79,7 +79,11 @@
 //      get a PR with "Fixes #n". An epic with no open tickets left gets its
 //      PR to main ("Closes #epic"), unless its diff touches what a suite in
 //      test-suites/ covers and no "Run <suite>" ticket ran: that ticket is
-//      filed first, and the PR waits for it.
+//      filed first, and the PR waits for it. With AGENTS_SUITES=version the
+//      epics of a version (the `version:*` label) run no suite and merge
+//      into a version branch, `version/<v>`, not into main. Once the last of
+//      them is closed, the suites run there, and only when every run is
+//      closed does the version branch get its PR to main, for you to merge.
 //   6. Verify: an epic PR whose milestone is empty is checked with
 //      /verify-epic, once per commit, beside the tickets; its failures become tickets that the
 //      next pass picks up, and its status feeds the epic-gate merge check. A
@@ -287,6 +291,20 @@ const LIMIT_SLEEP_MINUTES = Number(process.env.AGENTS_LIMIT_SLEEP_MINUTES ?? 60)
 // risk on it: a day-long run holds a slot for the day, and nobody chose it.
 // 0 turns the limit off.
 const SUITE_MAX_MINUTES = Number(process.env.AGENTS_SUITE_MAX_MINUTES ?? 60);
+// When the slow suites run. "epic" (the default): every epic whose diff
+// touches what a suite covers gets a Run ticket, and its PR waits for it.
+// "version": the epics of a version run no suite and merge into a version
+// branch (`version/<v>`), so nothing slow stands between a finished epic and
+// its merge, and main only gets a version whose suites ran: they run once,
+// on the version branch, when the last epic carrying that `version:*` label
+// is closed, and the branch's PR to main opens when every run is closed (see
+// versionSuites). For a product that is live and ships version by version.
+const SUITES = process.env.AGENTS_SUITES === "version" ? "version" : "epic";
+// Marks, in its body, a version's suites epic: the epic whose branch is the
+// version branch and whose tickets are the version's suite runs.
+const VERSION_SUITES = "<!-- agents:version-suites -->";
+// The branch an epic names in its body: its own, or a suites epic's version branch.
+const EPIC_BRANCH = /`((?:epic|version)\/[^`]+)`/;
 // Marks a Run ticket the loop has checked against the real diff and the
 // budget (in the body of one it filed, else in a comment). A ticket that
 // comes back to the queue with it runs: it was under the budget, or a person
@@ -463,7 +481,9 @@ const container = (branch?: string, opts: { merges?: boolean } = {}) =>
 // Helpers
 // ---------------------------------------------------------------------------
 
-type Epic = { number: number; title: string; branch: string; milestone: string; mode: Mode; manual: boolean; design: boolean; areas: string[] };
+// `base` is where the epic's branch merges: main, or its version's branch
+// (AGENTS_SUITES=version). `suites` marks a version's suites epic.
+type Epic = { number: number; title: string; branch: string; milestone: string; mode: Mode; manual: boolean; design: boolean; areas: string[]; base: string; suites: boolean };
 // A `suite` ticket runs one of test-suites/'s slow suites on the finished
 // branch instead of building: it's queued by its `ready-for-agent` label like
 // a build, and told apart by `suite-run`.
@@ -554,12 +574,38 @@ function epicFor(milestone?: string): Epic | undefined {
     "issue", "list", "--state", "open", "--label", LABEL.epic, "--milestone", milestone,
     "--json", "number,title,body,labels", "--limit", "1",
   );
-  const branch = epic?.body.match(/`(epic\/[^`]+)`/)?.[1];
+  const branch = epic?.body.match(EPIC_BRANCH)?.[1];
   const labels = epic?.labels.map((l) => l.name) ?? [];
   const mode = modeOf(labels);
-  const found = epic && branch ? { number: epic.number, title: epic.title, branch, milestone, mode, manual: labels.includes(LABEL.manual), design: labels.includes(LABEL.design), areas: areasOf(epic.labels) } : undefined;
+  const found = epic && branch ? { number: epic.number, title: epic.title, branch, milestone, mode, manual: labels.includes(LABEL.manual), design: labels.includes(LABEL.design), areas: areasOf(epic.labels), base: epicBase(epic.labels, epic.body), suites: epic.body.includes(VERSION_SUITES) } : undefined;
   epicCache.set(milestone, found);
   return found;
+}
+
+// AGENTS_SUITES=version: the open suites epics, by version. A version has a
+// version branch while its suites epic is open.
+type SuitesEpic = { number: number; version: string; branch: string; milestone: string };
+let suitesEpicsCache: Map<string, SuitesEpic> | undefined;
+const versionOf = (labels: { name: string }[]) => labels.find((l) => l.name.startsWith("version:"))?.name.slice(8);
+function suitesEpics(): Map<string, SuitesEpic> {
+  if (SUITES !== "version") return new Map();
+  if (!suitesEpicsCache) {
+    suitesEpicsCache = new Map();
+    for (const e of ghJson<{ number: number; body: string; labels: { name: string }[]; milestone: { title: string } | null }[]>(
+      "issue", "list", "--state", "open", "--label", LABEL.epic, "--json", "number,body,labels,milestone", "--limit", "200",
+    )) {
+      const version = versionOf(e.labels), branch = e.body.match(EPIC_BRANCH)?.[1];
+      if (e.body.includes(VERSION_SUITES) && version && branch?.startsWith("version/") && e.milestone) suitesEpicsCache.set(version, { number: e.number, version, branch, milestone: e.milestone.title });
+    }
+  }
+  return suitesEpicsCache;
+}
+// Where an epic's branch merges: its version's branch while that version has
+// an open suites epic, else main. A suites epic's own branch merges to main.
+function epicBase(labels: { name: string }[], body: string): string {
+  if (body.includes(VERSION_SUITES)) return "main";
+  const version = versionOf(labels);
+  return (version && suitesEpics().get(version)?.branch) || "main";
 }
 
 function readyTickets(): Ticket[] {
@@ -580,6 +626,7 @@ function readyTickets(): Ticket[] {
       if (epic?.design) continue; // screens not agreed yet: nothing under it is built until /product-design takes the label off
       if (epic && EPIC_GATE === "epic" && epicBlocked(epic)) continue;
       const suite = kind === "build" && labels.includes(LABEL.suiteRun);
+      if (suite && epic && epic.base !== "main") { skipEpicSuite(issue); continue; } // on a version branch: the suites run once, at the end of the version
       if (suite && !suiteTurn(issue, epic)) continue; // over the budget: handed to a person
       tickets.push({
         number: issue.number,
@@ -624,7 +671,7 @@ function release(t: Ticket, why: string) {
 // on the batch.
 const SKIP_CI = "[skip ci]";
 const epicPrOpen = (epic: Epic) =>
-  ghJson<unknown[]>("pr", "list", "--state", "open", "--head", epic.branch, "--base", "main", "--json", "number", "--limit", "1").length > 0;
+  ghJson<unknown[]>("pr", "list", "--state", "open", "--head", epic.branch, "--base", epic.base, "--json", "number", "--limit", "1").length > 0;
 
 // The epic's other open tickets an agent will still build or run: labelled
 // for agents, whoever holds them and whatever blocks them. Not only the ones
@@ -654,8 +701,8 @@ const skipsCi = (epic: Epic, except?: number) => epicPrOpen(epic) && agentWorkLe
 
 function prepareEpic(epic: Epic, { ticketNext = false } = {}): string | undefined {
   const path = epicWorktree(epic);
-  const message = (ticketNext ? epicPrOpen(epic) : skipsCi(epic)) ? ["-m", `Merge main into ${epic.branch} ${SKIP_CI}`] : ["--no-edit"];
-  if (!tryGit(path, "merge", ...message, "--quiet", "origin/main")) {
+  const message = (ticketNext ? epicPrOpen(epic) : skipsCi(epic)) ? ["-m", `Merge ${epic.base} into ${epic.branch} ${SKIP_CI}`] : ["--no-edit"];
+  if (!tryGit(path, "merge", ...message, "--quiet", `origin/${epic.base}`)) {
     tryGit(path, "merge", "--abort");
     conflictTicket(epic);
     return undefined;
@@ -675,7 +722,7 @@ function epicWorktree(epic: Epic): string {
   if (!existsSync(path)) {
     mkdirSync(WORKTREES, { recursive: true });
     if (remote) git(undefined, "worktree", "add", "-B", epic.branch, path, `origin/${epic.branch}`);
-    else git(undefined, "worktree", "add", "-b", epic.branch, path, "origin/main");
+    else git(undefined, "worktree", "add", "-b", epic.branch, path, `origin/${epic.base}`);
   } else if (remote && !tryGit(path, "merge", "--ff-only", "--quiet", `origin/${epic.branch}`)) {
     if (!tryGit(path, "merge", "--no-edit", "--quiet", `origin/${epic.branch}`)) {
       tryGit(path, "merge", "--abort");
@@ -687,7 +734,7 @@ function epicWorktree(epic: Epic): string {
   return path;
 }
 
-const conflictTitle = (epic: Epic) => `Resolve conflicts between ${epic.branch} and main`;
+const conflictTitle = (epic: Epic) => `Resolve conflicts between ${epic.branch} and ${epic.base}`;
 // The loop's own housekeeping in a milestone, never the epic's work: a
 // conflict ticket before the map is charted must not make the epic look
 // planned, nor, once closed, look complete.
@@ -699,8 +746,8 @@ function conflictTicket(epic: Epic) {
   const title = conflictTitle(epic);
   if (conflictOpen(epic)) return;
   gh("issue", "create", "--title", title, "--label", LABEL.human, "--milestone", epic.milestone, "--body",
-    `> *This was generated by AI in the agent loop.*\n\nMerging \`main\` into \`${epic.branch}\` conflicts. The loop skips this epic until the conflicts are resolved on the epic branch. An agent tries that first; if it can't, it asks you here.\n\nPart of #${epic.number}.`);
-  log(`epic #${epic.number} paused: ${epic.branch} conflicts with main; an agent tries to resolve it next`);
+    `> *This was generated by AI in the agent loop.*\n\nMerging \`${epic.base}\` into \`${epic.branch}\` conflicts. The loop skips this epic until the conflicts are resolved on the epic branch. An agent tries that first; if it can't, it asks you here.\n\nPart of #${epic.number}.`);
+  log(`epic #${epic.number} paused: ${epic.branch} conflicts with ${epic.base}; an agent tries to resolve it next`);
 }
 
 // A branch with commits of its own keeps that progress. One without (the
@@ -805,6 +852,7 @@ async function pass(): Promise<number> {
     throw new Error(`usage limit: ${reason}`);
   }
   epicCache.clear();
+  suitesEpicsCache = undefined;
   epicBlockedCache.clear();
   lastPassAt = new Date().toISOString();
   writeStatus("passing");
@@ -825,7 +873,7 @@ async function pass(): Promise<number> {
 function epicOnBranch(branch: string): { number: number; milestone: string } | undefined {
   const epic = ghJson<{ number: number; body: string; milestone: { title: string } | null }[]>(
     "issue", "list", "--state", "open", "--label", LABEL.epic, "--json", "number,body,milestone", "--limit", "100",
-  ).find((e) => e.body.match(/`(epic\/[^`]+)`/)?.[1] === branch);
+  ).find((e) => e.body.match(EPIC_BRANCH)?.[1] === branch);
   return epic?.milestone ? { number: epic.number, milestone: epic.milestone.title } : undefined;
 }
 
@@ -836,7 +884,7 @@ function runCiOnBatches() {
   if (!existsSync(WORKTREES)) return;
   for (const block of git(undefined, "worktree", "list", "--porcelain").split("\n\n")) {
     const path = block.match(/^worktree (.+)$/m)?.[1];
-    const branch = block.match(/^branch refs\/heads\/(epic\/.+)$/m)?.[1];
+    const branch = block.match(/^branch refs\/heads\/((?:epic|version)\/.+)$/m)?.[1];
     if (!path || !branch || !path.includes(`/${WORKTREES}/`)) continue;
     if ([...inFlight].some((t) => t.epic?.branch === branch)) continue; // the batch is still landing
     try {
@@ -1508,10 +1556,10 @@ function planJobs(): PlanJob[] {
     if (!epicInScope(listedEpic(e))) continue;
     if (has(e, LABEL.planning) || has(e, LABEL.briefing) || has(e, LABEL.design) || has(e, LABEL.backlog) || has(e, LABEL.manual)) continue; // another loop is on it, no brief yet, no agreed design yet, parked, or hand-run
     const milestone = ghJson<{ milestone: { title: string } | null }>("issue", "view", String(e.number), "--json", "milestone").milestone?.title;
-    const branch = e.body.match(/`(epic\/[^`]+)`/)?.[1];
+    const branch = e.body.match(EPIC_BRANCH)?.[1];
     if (!milestone || !branch) continue;
     if (EPIC_GATE === "epic" && Number(gh("api", `repos/${repo}/issues/${e.number}`, "--jq", ".issue_dependencies_summary.blocked_by // 0")) > 0) continue;
-    const epic = { number: e.number, title: e.title, branch, milestone, mode: modeOf(e.labels.map((l) => l.name)), manual: false, design: false, areas: areasOf(e.labels) }; // manual and needs-design epics were skipped above
+    const epic = { number: e.number, title: e.title, branch, milestone, mode: modeOf(e.labels.map((l) => l.name)), manual: false, design: false, areas: areasOf(e.labels), base: epicBase(e.labels, e.body), suites: e.body.includes(VERSION_SUITES) }; // manual and needs-design epics were skipped above
     const items = ghJson<Issue[]>("issue", "list", "--state", "all", "--milestone", milestone, "--json", "number,title,state,body,labels,comments", "--limit", "300")
       .filter((i) => i.number !== e.number && !isConflictTicket(i));
     const specs = items.filter((i) => i.state === "OPEN" && isSpec(i.labels.map((l) => l.name), i.body));
@@ -1632,6 +1680,9 @@ function milestoneState(epic: Epic): string {
 // epic itself. Then its PR to main goes up (once), and every new commit on it
 // is verified once. Returns the number of verifications run.
 async function verifyEpics(): Promise<number> {
+  if (SUITES === "version") {
+    try { versionSuites(); } catch (error) { log(`version suites: ${String(error).slice(0, 300)}`); }
+  }
   const epics = ghJson<{ number: number; title: string; body: string; labels: { name: string }[]; milestone: { title: string } | null }[]>(
     "issue", "list", "--state", "open", "--label", LABEL.epic, "--json", "number,title,body,labels,milestone", "--limit", "100",
   );
@@ -1653,33 +1704,68 @@ async function verifyEpics(): Promise<number> {
 }
 
 async function verifyEpic(e: { number: number; title: string; body: string; labels: { name: string }[]; milestone: { title: string } | null }): Promise<number> {
-  const branch = e.body.match(/`(epic\/[^`]+)`/)?.[1];
+  const branch = e.body.match(EPIC_BRANCH)?.[1];
   const milestone = e.milestone?.title;
   if (!branch || !milestone || !tryGit(undefined, "ls-remote", "--exit-code", "--heads", "origin", branch)) return 0;
+  const base = epicBase(e.labels, e.body); // main, or the version branch
+  const suites = e.body.includes(VERSION_SUITES); // a version's suites epic: its branch is the version branch
   const items = ghJson<{ number: number; title: string; state: string; body: string; labels: { name: string }[] }[]>("issue", "list", "--state", "all", "--milestone", milestone, "--json", "number,title,state,body,labels", "--limit", "300")
     .filter((i) => i.number !== e.number && !i.labels.some((l) => l.name === LABEL.backlog) && !isConflictTicket(i));
+  // By version, an epic runs no suite: a Run ticket cut under it (at planning,
+  // or for a person) is closed here, so it never holds the epic's PR.
+  if (base !== "main") for (const i of items) {
+    if (i.state === "OPEN" && i.labels.some((l) => l.name === LABEL.suiteRun)) { skipEpicSuite(i); i.state = "CLOSED"; }
+  }
   if (!items.length || items.some((i) => i.state === "OPEN")) return 0; // not planned yet, or still building (backlog items don't count)
   // Planned means charted or specified. A milestone holding only bugs is an
   // epic nobody planned (its mockup got verified, #12), not one that is done.
-  if (!items.some((i) => i.labels.some((l) => l.name === LABEL.map) || isSpec(i.labels.map((l) => l.name), i.body))) return 0;
+  // A suites epic is planned by the loop: its tickets are the version's runs.
+  if (!suites && !items.some((i) => i.labels.some((l) => l.name === LABEL.map) || isSpec(i.labels.map((l) => l.name), i.body))) return 0;
 
   // Checked on every pass, open PR or not: a suite that reached the branch
   // after its PR opened (merged in from main), or a fix that touches a suite
   // with no run yet, still gets its Run ticket before the epic merges (#96).
-  if (suiteRunsFor(e, branch, milestone, items)) return 1; // the epic waits for the Run tickets just filed; they're ready now, so the next pass runs at once
-  let [pr] = ghJson<{ number: number; headRefOid: string }[]>("pr", "list", "--state", "open", "--head", branch, "--json", "number,headRefOid");
+  if (base === "main" && !suites && suiteRunsFor(e, branch, milestone, items)) return 1; // the epic waits for the Run tickets just filed; they're ready now, so the next pass runs at once
+  let [pr] = ghJson<{ number: number; headRefOid: string }[]>("pr", "list", "--state", "open", "--head", branch, "--base", base, "--json", "number,headRefOid");
+  if (!pr && base !== "main") {
+    // "Closes #n" only closes an issue from the default branch: an epic whose
+    // PR was merged into its version branch (by you, or by a loop that
+    // stopped right after) is closed here.
+    git(undefined, "fetch", "--quiet", "origin", branch, base);
+    // The newest merged PR, at the branch's head: nothing was pushed since (a squash leaves the commits off the base, so they can't be counted).
+    const [merged] = ghJson<{ number: number; headRefOid: string }[]>("pr", "list", "--state", "merged", "--head", branch, "--base", base, "--json", "number,headRefOid", "--limit", "1");
+    if (merged && merged.headRefOid === git(undefined, "rev-parse", `origin/${branch}`)) {
+      gh("issue", "close", String(e.number), "--comment", `> *This was generated by AI in the agent loop.*\n\nMerged into \`${base}\` by PR #${merged.number}. It reaches \`main\` with its version, once the version's suite runs are closed.`);
+      log(`epic #${e.number} closed: PR #${merged.number} merged it into ${base}`);
+      return 1;
+    }
+  }
   if (!pr) {
-    const url = gh("pr", "create", "--base", "main", "--head", branch, "--title", e.title, "--body",
-      `Closes #${e.number}\n\nEvery ticket in milestone **${milestone}** is done. Verification runs next.`);
+    const url = gh("pr", "create", "--base", base, "--head", branch, "--title", e.title, "--body", suites
+      ? `Closes #${e.number}\n\nEvery epic of this version is merged into \`${branch}\`, and every suite run in milestone **${milestone}** is closed. Merging this puts the version on \`main\`.`
+      : `Closes #${e.number}\n\nEvery ticket in milestone **${milestone}** is done. Verification runs next.`);
     log(`epic #${e.number} complete → ${url}`);
-    [pr] = ghJson<{ number: number; headRefOid: string }[]>("pr", "list", "--state", "open", "--head", branch, "--json", "number,headRefOid");
+    [pr] = ghJson<{ number: number; headRefOid: string }[]>("pr", "list", "--state", "open", "--head", branch, "--base", base, "--json", "number,headRefOid");
     if (!pr) return 0;
+  }
+  if (suites) {
+    // Nothing of its own to verify: each epic was verified before it merged
+    // here, and the runs are closed. The status feeds the epic-gate check;
+    // the merge to main is a release, so it is yours, whatever the mode.
+    if (verifyStatus(pr.headRefOid).state !== "success") {
+      gh("api", `repos/${repo}/statuses/${pr.headRefOid}`, "-f", "state=success", "-f", "context=verify-epic", "-f", "description=Every suite run of the version is closed");
+    }
+    if (!mergeAsked.has(pr.number)) {
+      mergeAsked.add(pr.number);
+      await ask(`${e.title}: every suite run is closed. Merge PR #${pr.number} to put the version on main: https://github.com/${repo}/pull/${pr.number}`);
+    }
+    return 0;
   }
   git(undefined, "fetch", "--quiet", "origin", branch);
   const status = verifyStatus(pr.headRefOid);
   let verified = status.state;
   if (!verified && carryVerified(pr.number, pr.headRefOid)) verified = "success";
-  if (verified === "success" && unblocks(modeOf(e.labels.map((l) => l.name)))) return mergeEpic(pr, e, branch, milestone);
+  if (verified === "success" && unblocks(modeOf(e.labels.map((l) => l.name)))) return mergeEpic(pr, e, branch, milestone, base);
   if (verified === "success" || verified === "failure") return 0; // this commit is done
   // Pending: another loop (or this one before a restart) is checking it. A
   // check that never finished frees the commit after CHECK_STALE_MINUTES.
@@ -1778,6 +1864,124 @@ function suiteRunsFor(e: { number: number; labels: { name: string }[] }, branch:
   }
   return filed;
 }
+
+// AGENTS_SUITES=version: a Run ticket under an epic is skipped, not run.
+function skipEpicSuite(issue: { number: number; title: string }) {
+  gh("issue", "close", String(issue.number), "--reason", "not planned", "--comment",
+    `> *This was generated by AI in the agent loop.*\n\nSkipped: here the slow suites run once per version, on its version branch, not in every epic (\`AGENTS_SUITES=version\`). ` +
+    `**${issue.title.replace(/^Run /, "")}** runs when the last epic of this version is closed.`);
+  log(`#${issue.number}: "${issue.title}" closed as not planned; the suites run once per version (AGENTS_SUITES=version)`);
+}
+
+// AGENTS_SUITES=version, once per pass. Each version (the epics' `version:*`
+// label) gets a **suites epic**: an epic whose branch is the version branch,
+// `version/<v>`, in a milestone of its own.
+//   - It is filed, with the branch cut from main, for a version that has
+//     open epics and none closed yet: a version already landing on main
+//     when the setting is turned on stays as it was (per-epic runs, PRs to
+//     main). File one by hand, with the marker, to move such a version over.
+//   - While it is open, the version's epics branch from and merge into the
+//     version branch (epicBase), and run no suite. Main is merged into the
+//     version branch as it moves; a conflict becomes a conflict ticket of
+//     the suites epic, like any epic's.
+//   - When every epic of the version is closed (parked `backlog` epics
+//     don't count), each suite stale on the version branch gets a Run
+//     ticket under the suites epic: it runs on the version branch, and its
+//     failures are bugs fixed there.
+//   - When nothing in its milestone is open, verifyEpic opens the version
+//     branch's PR to main and asks you to merge it: the release.
+function versionSuites() {
+  const epics = ghJson<{ number: number; title: string; state: string; body: string; labels: { name: string }[]; milestone: { title: string } | null }[]>(
+    "issue", "list", "--state", "all", "--label", LABEL.epic, "--json", "number,title,state,body,labels,milestone", "--limit", "500",
+  );
+  const versions = new Map<string, typeof epics>();
+  for (const e of epics) {
+    const v = versionOf(e.labels);
+    if (v) versions.set(v, [...(versions.get(v) ?? []), e]);
+  }
+  for (const [version, list] of versions) {
+    const built = list.filter((e) => !e.body.includes(VERSION_SUITES) && !e.labels.some((l) => l.name === LABEL.backlog));
+    if (!list.some((e) => e.body.includes(VERSION_SUITES))) {
+      if (built.some((e) => e.state === "OPEN") && built.every((e) => e.state === "OPEN")) fileSuitesEpic(version);
+      continue;
+    }
+    const mine = suitesEpics().get(version);
+    if (!mine) continue; // closed (the version is on main), or hand-made without a version branch
+    git(undefined, "fetch", "--quiet", "origin", "main");
+    if (!tryGit(undefined, "ls-remote", "--exit-code", "--heads", "origin", mine.branch)) {
+      git(undefined, "push", "--quiet", "origin", `origin/main:refs/heads/${mine.branch}`);
+      log(`version ${version}: cut ${mine.branch} from main`);
+    }
+    git(undefined, "fetch", "--quiet", "origin", mine.branch);
+    const epic = epicFor(mine.milestone);
+    // Keep the version branch on top of main: bug fixes and other versions land there meanwhile.
+    if (epic && !tryGit(undefined, "merge-base", "--is-ancestor", "origin/main", `origin/${mine.branch}`)) prepareEpic(epic);
+    if (built.length && built.every((e) => e.state !== "OPEN")) fileVersionRuns(version, mine);
+  }
+}
+
+function fileSuitesEpic(version: string) {
+  const branch = `version/${version}`;
+  const titles = gh("api", `repos/${repo}/milestones?state=all&per_page=100`, "--paginate", "--jq", ".[].title").split("\n");
+  const next = Math.max(0, ...titles.map((t) => Number(t.match(/^(\d+):/)?.[1] ?? 0))) + 1;
+  const milestone = `${String(next).padStart(2, "0")}: ${version} / Slow suites and release`;
+  git(undefined, "fetch", "--quiet", "origin", "main");
+  if (!tryGit(undefined, "ls-remote", "--exit-code", "--heads", "origin", branch)) git(undefined, "push", "--quiet", "origin", `origin/main:refs/heads/${branch}`);
+  gh("api", "--method", "POST", `repos/${repo}/milestones`, "-f", `title=${milestone}`);
+  const url = gh("issue", "create", "--title", `${version}: the slow suites, then main`, "--label", `${LABEL.epic},version:${version}`, "--milestone", milestone, "--body",
+    `> *This was generated by AI in the agent loop.*\n\n**Branch:** \`${branch}\`\n\n## Destination\n\n` +
+    `${version} reaches \`main\` in one piece, after the slow suites of \`test-suites/\` ran on it (\`AGENTS_SUITES=version\`).\n\n` +
+    `- Every epic of ${version} branches from \`${branch}\` and merges into it, not into \`main\`, and runs no suite.\n` +
+    `- When the last of them is closed, each suite that is stale on \`${branch}\` gets a Run ticket here: green closes it, red files bugs in this milestone, fixed on \`${branch}\`.\n` +
+    `- When nothing in this milestone is open, the loop opens the PR from \`${branch}\` to \`main\` and asks you to merge it. That merge is the release, and it closes this epic.\n\n${VERSION_SUITES}`).trim();
+  suitesEpicsCache = undefined;
+  epicCache.clear();
+  log(`version ${version}: filed suites epic #${url.split("/").pop()} on ${branch}; the version's epics merge there from now on`);
+}
+
+// The runs of a finished version, filed once: a suites epic whose milestone
+// already holds a Run ticket (open or closed, the loop's or yours) has them.
+function fileVersionRuns(version: string, mine: SuitesEpic) {
+  const filed = ghJson<{ labels: { name: string }[] }[]>("issue", "list", "--state", "all", "--milestone", mine.milestone, "--json", "labels", "--limit", "300")
+    .some((i) => i.labels.some((l) => l.name === LABEL.suiteRun));
+  if (filed) return;
+  const head = git(undefined, "rev-parse", `origin/${mine.branch}`);
+  if (versionChecked.has(`${version}@${head}`)) return;
+  const stale: { s: Suite; last?: LastRun; touched: string[] }[] = [];
+  for (const s of suitesAt(`origin/${mine.branch}`)) {
+    if (!s.covers.length) continue;
+    const last = lastSuiteRun(s.name);
+    if (!last || !tryGit(undefined, "cat-file", "-e", `${last.sha}^{commit}`)) { stale.push({ s, touched: [] }); continue; } // never ran green
+    const touched = git(undefined, "diff", "--name-only", `${last.sha}...origin/${mine.branch}`).split("\n").filter((f) => f && s.covers.some((g) => matchesGlob(f, g)));
+    if (touched.length) stale.push({ s, last, touched });
+  }
+  if (!stale.length) {
+    // Nothing to run: one ticket for the record, closed at once, so the suites epic counts as planned and its PR to main opens.
+    versionChecked.add(`${version}@${head}`);
+    const url = gh("issue", "create", "--title", `Suites of ${version}: none stale`, "--label", LABEL.suiteRun, "--milestone", mine.milestone, "--body",
+      `> *This was generated by AI in the agent loop.*\n\nEvery epic of ${version} is closed, and no suite in \`test-suites/\` covers what \`${mine.branch}\` changed since its last green run (at ${head.slice(0, 7)}). Nothing to run.\n\nPart of #${mine.number}.`).trim();
+    gh("issue", "close", url.split("/").pop()!);
+    log(`version ${version} is finished and no suite is stale on ${mine.branch}: nothing to run`);
+    return;
+  }
+  for (const { s, last, touched } of stale) {
+    const time = suiteTime(s, last);
+    const risk = last ? suiteRisk(s, last.sha, `origin/${mine.branch}`) : undefined;
+    const over = s.runsVia !== "human" && SUITE_MAX_MINUTES > 0 && time.minutes > SUITE_MAX_MINUTES;
+    const needs = over
+      ? `**Needs you:** decide on **${s.name}**: it takes about ${durationOf(time.minutes)}, over the loop's ${durationOf(SUITE_MAX_MINUTES)} limit (\`AGENTS_SUITE_MAX_MINUTES\`). ` +
+        `Run it yourself on \`${mine.branch}\` and close this, relabel it \`${LABEL.build}\` (remove \`${LABEL.human}\`) to have the loop run it however long it takes, or close it as not planned to skip it.\n\n`
+      : "";
+    const why = last
+      ? `\`${mine.branch}\` changed ${touched.length} file(s) that \`${s.file}\` covers since its last green run (#${last.number}, ${last.on})`
+      : `\`${s.file}\` has no green run on record`;
+    gh("issue", "create", "--title", `Run ${s.name}`, "--label", [LABEL.suiteRun, s.runsVia === "human" || over ? LABEL.human : LABEL.build].join(","), "--milestone", mine.milestone, "--body",
+      `> *This was generated by AI in the agent loop.*\n\n${needs}${version} is finished: ${why}. It runs on \`${mine.branch}\`; green closes this ticket, red files bugs in this milestone that it then waits on. \`${mine.branch}\` gets its PR to \`main\` once every run is closed.\n\n` +
+      `- Suite: \`${s.file}\`\n- Command: \`${s.command}\`\n- Takes: ${s.takes || "?"}\n${time.line}\n${risk?.line ?? "- Risk: unknown (no earlier green run to read a diff from)"}\n- Runs via: ${s.runsVia}\n\nPart of #${mine.number}.\n\n${SUITE_CHECK}`);
+  }
+  log(`version ${version} is finished: filed ${stale.length} run(s) on ${mine.branch} under suites epic #${mine.number} (${stale.map(({ s }) => s.name).join(", ")})`);
+}
+const versionChecked = new Set<string>();
 
 // A suite's last recorded time: the newest closed "Run <suite>" ticket whose
 // report reads "Ran <suite> on <sha>: green in <duration>." (suite-prompt.md).
@@ -1908,7 +2112,7 @@ function matchesGlob(file: string, glob: string): boolean {
 // merge GitHub still refuses (a required review, say) is asked of you once per PR.
 const mergeAsked = new Set<number>();
 
-async function mergeEpic(pr: { number: number; headRefOid: string }, e: { number: number; labels: { name: string }[] }, branch: string, milestone: string): Promise<number> {
+async function mergeEpic(pr: { number: number; headRefOid: string }, e: { number: number; labels: { name: string }[] }, branch: string, milestone: string, base = "main"): Promise<number> {
   const checks = prChecks(pr.number);
   if (checks.some((c) => c.bucket === "pending")) return 0;
   const red = checks.filter((c) => c.bucket === "fail" || c.bucket === "cancel");
@@ -1916,7 +2120,9 @@ async function mergeEpic(pr: { number: number; headRefOid: string }, e: { number
   for (const method of ["--merge", "--squash"]) {
     try {
       gh("pr", "merge", String(pr.number), method);
-      await alert(`Epic #${e.number} merged to main (fast mode): PR #${pr.number}.`);
+      // "Closes #n" only works from the default branch.
+      if (base !== "main") gh("issue", "close", String(e.number), "--comment", `> *This was generated by AI in the agent loop.*\n\nMerged into \`${base}\` by PR #${pr.number}. It reaches \`main\` with its version, once the version's suite runs are closed.`);
+      await alert(`Epic #${e.number} merged to ${base} (fast mode): PR #${pr.number}.`);
       return 1;
     } catch { /* try the next method */ }
   }
@@ -2300,14 +2506,14 @@ async function resolveConflicts(issue: Issue, epic: Epic): Promise<boolean> {
     const path = epicWorktree(epic);
     // Like any push to an open epic PR: CI waits while the epic has tickets for agents.
     const skipCi = skipsCi(epic) ? ` ${SKIP_CI}` : "";
-    if (tryGit(path, "merge", ...(skipCi ? ["-m", `Merge main into ${epic.branch}${skipCi}`] : ["--no-edit"]), "--quiet", "origin/main")) { // resolved meanwhile, e.g. on main
+    if (tryGit(path, "merge", ...(skipCi ? ["-m", `Merge ${epic.base} into ${epic.branch}${skipCi}`] : ["--no-edit"]), "--quiet", `origin/${epic.base}`)) { // resolved meanwhile, e.g. on main
       git(path, "push", "--quiet", "origin", epic.branch);
-      gh("issue", "close", String(n), "--comment", `> *This was generated by AI in the agent loop.*\n\n\`main\` now merges cleanly into \`${epic.branch}\`.`);
+      gh("issue", "close", String(n), "--comment", `> *This was generated by AI in the agent loop.*\n\n\`${epic.base}\` now merges cleanly into \`${epic.branch}\`.`);
       return true;
     }
     tryGit(path, "merge", "--abort");
     const base = git(path, "rev-parse", "HEAD");
-    const main = git(undefined, "rev-parse", "origin/main");
+    const main = git(undefined, "rev-parse", `origin/${epic.base}`); // the side merged in: main, or the version branch
 
     freeBranch(branch);
     git(undefined, "branch", "-f", branch, base);
@@ -2318,12 +2524,12 @@ async function resolveConflicts(issue: Issue, epic: Epic): Promise<boolean> {
       tryGit(scratch, "merge", "--no-edit", "--quiet", main);
       files = git(scratch, "diff", "--name-only", "--diff-filter=U");
       git(scratch, "add", "-A");
-      git(scratch, "commit", "--quiet", "--no-verify", "-m", `WIP: merge main into ${epic.branch}, conflicts unresolved`);
+      git(scratch, "commit", "--quiet", "--no-verify", "-m", `WIP: merge ${epic.base} into ${epic.branch}, conflicts unresolved`);
     } finally {
       tryGit(undefined, "worktree", "remove", "--force", scratch);
     }
 
-    log(`resolving conflicts of ${epic.branch} with main (#${n})`);
+    log(`resolving conflicts of ${epic.branch} with ${epic.base} (#${n})`);
     const box = await sandcastle.createSandbox({ branch, sandbox: container(branch, { merges: true }), hooks: mergeHooks });
     let commits = 0;
     try {
@@ -2332,7 +2538,7 @@ async function resolveConflicts(issue: Issue, epic: Epic): Promise<boolean> {
         maxIterations: 20,
         agent: sandcastle.claudeCode(PLANNER),
         promptFile: "./.sandcastle/conflicts-prompt.md",
-        promptArgs: { ISSUE: String(n), BRANCH: branch, EPIC: String(epic.number), EPIC_BRANCH: epic.branch, FILES: files },
+        promptArgs: { ISSUE: String(n), BRANCH: branch, EPIC: String(epic.number), EPIC_BRANCH: epic.branch, BASE: epic.base, FILES: files },
       });
       commits = done.commits.length;
     } finally {
@@ -2342,12 +2548,12 @@ async function resolveConflicts(issue: Issue, epic: Epic): Promise<boolean> {
     const markers = tryGit(undefined, "grep", "-q", "-E", "^(<<<<<<<|>>>>>>>)( |$)", branch);
     if (!commits || markers) {
       gh("issue", "edit", String(n), "--add-label", LABEL.asked);
-      await ask(`The loop couldn't resolve the conflicts between ${epic.branch} and main (epic #${epic.number}). See #${n}: ${issueUrl(n)}`);
+      await ask(`The loop couldn't resolve the conflicts between ${epic.branch} and ${epic.base} (epic #${epic.number}). See #${n}: ${issueUrl(n)}`);
       return true;
     }
     const tree = git(undefined, "rev-parse", `${branch}^{tree}`);
     const merge = git(undefined, "commit-tree", tree, "-p", base, "-p", main, "-m",
-      `Merge main into ${epic.branch}${skipCi}\n\nConflicts resolved by the agent loop (#${n}).`);
+      `Merge ${epic.base} into ${epic.branch}${skipCi}\n\nConflicts resolved by the agent loop (#${n}).`);
     if (!tryGit(path, "merge", "--ff-only", "--quiet", merge)) return false; // the epic branch moved: the next pass retries
     git(path, "push", "--quiet", "origin", epic.branch);
     gh("issue", "edit", String(n), "--remove-label", LABEL.human, ...(has(issue, LABEL.asked) ? ["--remove-label", LABEL.asked] : []));
@@ -2590,7 +2796,7 @@ function epicsToCheck(): DryItem[] {
   for (const e of epics) {
     if (!epicInScope(listedEpic(e))) continue;
     if (e.labels.some((l) => l.name === LABEL.backlog || l.name === LABEL.manual)) continue;
-    const branch = e.body.match(/`(epic\/[^`]+)`/)?.[1];
+    const branch = e.body.match(EPIC_BRANCH)?.[1];
     const milestone = e.milestone?.title;
     if (!branch || !milestone || !tryGit(undefined, "ls-remote", "--exit-code", "--heads", "origin", branch)) continue;
     const open = ghJson<{ number: number; state: string; labels: { name: string }[] }[]>("issue", "list", "--state", "all", "--milestone", milestone, "--json", "number,state,labels", "--limit", "300")

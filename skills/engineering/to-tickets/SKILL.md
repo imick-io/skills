@@ -47,6 +47,8 @@ Give each ticket its **blocking edges**: the other tickets that must complete be
 
 ### 3b. Run tickets for the slow suites
 
+**Skip this step when `.sandcastle/.env` sets `AGENTS_SUITES=version`**: there a version's epics merge into a version branch and get no Run ticket; the suites run once on that branch, under a suites epic, when the version's last epic is closed (see `test-suites/README.md`). Say so in the quiz in one line ("no suite runs: they run once at the end of \<version\>"), naming the suites these slices touch.
+
 When the repo has a `test-suites/` folder (read its `README.md`), it holds the suites that don't run on every PR: too slow, or needing a device or an emulator. Read each suite file's frontmatter and compare its `covers` globs with the code the slices will touch (the areas of the codebase you explored for them, not a guess from the titles). For every suite that overlaps, add one **Run \<name\>** ticket to the batch:
 
 - title `Run <name>`, body: the suite file's path, its `command`, `takes` and `runs-via`, and "Runs last, on the finished epic branch; green closes it, red files bugs under this epic"
