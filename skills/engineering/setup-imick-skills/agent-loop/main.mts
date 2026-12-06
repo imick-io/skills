@@ -1709,7 +1709,7 @@ async function verifyEpic(e: { number: number; title: string; body: string; labe
   if (!branch || !milestone || !tryGit(undefined, "ls-remote", "--exit-code", "--heads", "origin", branch)) return 0;
   const base = epicBase(e.labels, e.body); // main, or the version branch
   const suites = e.body.includes(VERSION_SUITES); // a version's suites epic: its branch is the version branch
-  const items = ghJson<{ number: number; title: string; state: string; body: string; labels: { name: string }[] }[]>("issue", "list", "--state", "all", "--milestone", milestone, "--json", "number,title,state,body,labels", "--limit", "300")
+  const items = ghJson<{ number: number; title: string; state: string; stateReason: string | null; closedAt: string | null; body: string; labels: { name: string }[] }[]>("issue", "list", "--state", "all", "--milestone", milestone, "--json", "number,title,state,stateReason,closedAt,body,labels", "--limit", "300")
     .filter((i) => i.number !== e.number && !i.labels.some((l) => l.name === LABEL.backlog) && !isConflictTicket(i));
   // By version, an epic runs no suite: a Run ticket cut under it (at planning,
   // or for a person) is closed here, so it never holds the epic's PR.
@@ -1764,6 +1764,18 @@ async function verifyEpic(e: { number: number; title: string; body: string; labe
   git(undefined, "fetch", "--quiet", "origin", branch);
   const status = verifyStatus(pr.headRefOid);
   let verified = status.state;
+  // A check that failed on nothing but a person's call: the call closing as
+  // done pushes no commit, so nothing else would ever turn this status, and
+  // the epic would wait forever with every ticket closed.
+  if (verified === "failure") {
+    const calls = callsPassed(items, status.updatedAt);
+    if (calls.length) {
+      const refs = calls.map((n) => `#${n}`).join(", ");
+      gh("api", `repos/${repo}/statuses/${pr.headRefOid}`, "-f", "state=success", "-f", "context=verify-epic", "-f", `description=Nothing failed; the person's call (${refs}) is closed as done`);
+      log(`epic #${e.number}: verify-epic passes at ${pr.headRefOid.slice(0, 7)}, its person's call (${refs}) is closed as done`);
+      verified = "success";
+    }
+  }
   if (!verified && carryVerified(pr.number, pr.headRefOid)) verified = "success";
   if (verified === "success" && unblocks(modeOf(e.labels.map((l) => l.name)))) return mergeEpic(pr, e, branch, milestone, base);
   if (verified === "success" || verified === "failure") return 0; // this commit is done
@@ -2068,6 +2080,16 @@ function suiteTurn(issue: { number: number; title: string; body: string }, epic?
   gh("issue", "edit", String(issue.number), "--remove-label", LABEL.build, "--add-label", LABEL.human);
   log(`#${issue.number}: ${s.name} takes about ${durationOf(time.minutes)}, over the ${SUITE_MAX_MINUTES} min limit; handed to a person (risk ${risk?.level ?? "unknown"})`);
   return false;
+}
+
+// The person's calls that settle a failed check: every ticket closed since the
+// check set its status is a "Verify-epic: needs a person's call" ticket, closed
+// as done. Empty when anything else closed since (a failure closed without a
+// commit, a call closed as not planned): that failure stands.
+const PERSONS_CALL = "Verify-epic: needs a person's call";
+function callsPassed(items: { number: number; title: string; state: string; stateReason: string | null; closedAt: string | null }[], since: string): number[] {
+  const after = items.filter((i) => i.state === "CLOSED" && i.closedAt && since && Date.parse(i.closedAt) > Date.parse(since));
+  return after.every((i) => i.title.startsWith(PERSONS_CALL) && i.stateReason === "COMPLETED") ? after.map((i) => i.number) : [];
 }
 
 // The commit's verify-epic status: its state ("" when none) and when it was set.
