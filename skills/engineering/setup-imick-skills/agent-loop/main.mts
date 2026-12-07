@@ -137,7 +137,18 @@
 //
 // The loop's state (passing, building, asleep until when, the jobs in
 // backoff, what the last pass couldn't start) is kept in
-// .git/agent-loop-status.json, for /why-sleeping and --dry-run.
+// .git/agent-loop-status.json, for /why-sleeping and --dry-run. What it
+// logged (every pass, why tickets didn't start, how long each agent run
+// took) is kept in .sandcastle/logs/loop.log.
+//
+// An agent decides what can be undone and records it on the issue; a ticket
+// goes to a person only for what a person alone can give (money, credentials,
+// personal data, a call against the Brief or an ADR). A sandbox that can't do
+// its work (.sandcastle/sandbox-check.sh red, or the agent's
+// <sandbox-failure> tag) fails the job, which backs off and is tried again:
+// the ticket isn't handed over for it. AGENTS_MACHINE_MAX caps the sandboxes
+// on the machine across every project's loop, and AGENTS_CHECK is a lint
+// command the loop runs itself on each ticket before it lands.
 //
 // On start, it cleans up after a loop in this folder that died without
 // cleaning up (a crash, a power cut, kill -9): the claims and agent:planning /
@@ -154,7 +165,7 @@ import * as sandcastle from "@ai-hero/sandcastle";
 import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
 import { isolatedDocker, sweepContainers } from "./isolated-docker.mts";
 import { execFileSync, spawn } from "node:child_process";
-import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
@@ -261,11 +272,14 @@ const VERIFY_SKIP = (process.env.AGENTS_VERIFY_SKIP ?? ".sandcastle/**,.claude/*
 //     ticket of the epic owns is commented there; the rest are listed on the
 //     epic (marked DESIGN_ELSEWHERE) for /verify-epic, which judges every
 //     screen of the finished epic once and files what still shows.
-// AGENTS_DESIGN_ROUNDS caps the rounds (0 turns them off); a must-fix still
-// open after the last one hands the ticket to a person, its work kept on its
-// branch. A ticket that comes back after a hand-back, or whose rounds a
-// restart cut short, picks up with a re-check of what was open, not a new
-// review (when this machine still has its record in DESIGN_SHOTS).
+// AGENTS_DESIGN_ROUNDS caps the rounds (0 turns them off). A must-fix still
+// open after the last one is fixed once more and the ticket lands: every
+// finding names its fix, so there is no question in it for a person. What
+// was open is listed on the epic (marked DESIGN_ELSEWHERE) and /verify-epic
+// checks it on the finished branch, where one that still shows becomes a bug.
+// A ticket whose rounds a restart cut short (or that an older loop handed
+// back) picks up with a re-check of what was open, not a new review (when
+// this machine still has its record in DESIGN_SHOTS).
 const DESIGN_ROUNDS = Number(process.env.AGENTS_DESIGN_ROUNDS ?? 3);
 const DESIGN_FILES = (process.env.AGENTS_DESIGN_FILES ?? "*.tsx,*.jsx,*.vue,*.svelte,*.astro,*.css,*.scss")
   .split(",").map((g) => g.trim()).filter(Boolean);
@@ -273,17 +287,15 @@ const NOT_SCREENS = ["*.test.*", "*.spec.*", "*.stories.*"];
 // Each round's screenshots are copied out of the sandbox to this folder, on
 // the loop's machine only (never committed), so you can see what the critic
 // saw: index.html there shows every ticket's verdict, findings and pictures.
-// A ticket that passed keeps its review and its last re-check; one handed
-// back keeps every round. A ticket closed for AGENTS_DESIGN_KEEP_DAYS loses its folder at the
+// A ticket that passed keeps its review and its last re-check; one that
+// landed with findings unchecked keeps every round. A ticket closed for AGENTS_DESIGN_KEEP_DAYS loses its folder at the
 // loop's next start.
 const DESIGN_SHOTS = ".sandcastle/design";
 const DESIGN_PAGE = `${DESIGN_SHOTS}/index.html`;
 const DESIGN_KEEP_DAYS = Number(process.env.AGENTS_DESIGN_KEEP_DAYS ?? 7);
-// Marks a design hand-back's comment. Fast mode's unblocking may send the
-// first one back to the agents; from the second on, the ticket waits for you.
-const DESIGN_HAND_BACK = "<!-- design-hand-back -->";
-// Marks a comment listing findings a design critic saw outside its ticket:
-// /verify-epic reads them on the epic and checks each on the finished branch.
+// Marks a comment listing design findings left for the epic's check: seen
+// outside their ticket, or still open when the ticket landed. /verify-epic
+// reads them on the epic and checks each on the finished branch.
 const DESIGN_ELSEWHERE = "<!-- design-elsewhere -->";
 const LIMIT_SLEEP_MINUTES = Number(process.env.AGENTS_LIMIT_SLEEP_MINUTES ?? 60);
 // The longest suite the loop runs on its own (test-suites/README.md). A Run
@@ -311,6 +323,17 @@ const EPIC_BRANCH = /`((?:epic|version)\/[^`]+)`/;
 // relabelled it for the agents after the hand-over.
 const SUITE_CHECK = "<!-- agents:suite-check -->";
 const MAX_PARALLEL = Number(process.env.AGENTS_MAX_PARALLEL ?? 3);
+// Sandboxes on this machine, every project's loop counted: with two loops on
+// one machine, each within its own AGENTS_MAX_PARALLEL, the apps and test
+// runs of all of them still share its memory, and the out-of-memory kills
+// that follow look like failing tickets. Unset: no limit.
+const MACHINE_MAX = Number(process.env.AGENTS_MACHINE_MAX ?? 0);
+// A command the loop itself runs in the ticket's sandbox after the code
+// review (the project's lint and format check, as CI runs it): the prompts
+// ask the agents for it, and a red lint step was still a common way for an
+// epic's CI run to fail. Red sends the output to one fix run; a check still
+// red after it is said on the issue and the ticket lands. Unset: no check.
+const CHECK = process.env.AGENTS_CHECK?.trim();
 // Where a sandbox on a branch runs. "bind" (the default) bind-mounts its
 // worktree; "isolated" copies the repo in and the commits out, mounting
 // nothing of the checkout (isolated-docker.mts): much faster installs on
@@ -442,12 +465,19 @@ const hostInstall =
 // A project whose tests need services (a database, a cache) starts them in
 // .sandcastle/sandbox-setup.sh, after the install. It writes their exports to
 // .sandcastle/sandbox-env, which the agents source instead of setting up their own.
+// .sandcastle/sandbox-check.sh, when the project has one, proves the sandbox
+// can do its work before an agent starts (the env file holds what the app
+// needs, the database answers, the app comes up). A red check fails the
+// sandbox, not the ticket: the job backs off and is tried again, where an
+// agent would spend its run on it and hand the ticket to a person.
 const SETUP = ".sandcastle/sandbox-setup.sh";
+const SANDBOX_CHECK = ".sandcastle/sandbox-check.sh";
 const hooks = {
   sandbox: {
     onSandboxReady: [
       { command: install, timeoutMs: 600_000 },
       { command: `if [ -f ${SETUP} ]; then bash ${SETUP}; fi`, timeoutMs: 600_000 },
+      { command: `if [ -f ${SANDBOX_CHECK} ]; then bash ${SANDBOX_CHECK}; fi`, timeoutMs: 300_000 },
     ],
   },
 };
@@ -455,7 +485,7 @@ const hooks = {
 // container()), where an install on Docker Desktop for Mac can take over 10
 // minutes: give its install 30.
 const mergeHooks = {
-  sandbox: { onSandboxReady: [{ command: install, timeoutMs: 1_800_000 }, hooks.sandbox.onSandboxReady[1]] },
+  sandbox: { onSandboxReady: [{ command: install, timeoutMs: 1_800_000 }, ...hooks.sandbox.onSandboxReady.slice(1)] },
 };
 // pnpm's store goes in the environment, not on the install's command line:
 // pnpm 11 checks the dependencies before every `pnpm <script>`, and a store
@@ -513,7 +543,46 @@ const freeBranch = (branch: string) => {
   }
   tryGit(undefined, "worktree", "prune");
 };
-const log = (msg: string) => console.log(`[agents ${new Date().toISOString()}] ${msg}`);
+// Every line also goes to .sandcastle/logs/loop.log: the terminal the loop
+// runs in is gone when you ask why it slept last night.
+// A dry run only reads, so it writes no log; a log over 5 MB at the loop's
+// start becomes loop.log.1.
+const LOOP_LOG = ".sandcastle/logs/loop.log";
+try {
+  if (!DRY_RUN && statSync(LOOP_LOG).size > 5_000_000) renameSync(LOOP_LOG, `${LOOP_LOG}.1`);
+} catch { /* no log yet */ }
+const log = (msg: string) => {
+  const line = `[agents ${new Date().toISOString()}] ${msg}`;
+  console.log(line);
+  if (DRY_RUN) return;
+  try {
+    mkdirSync(".sandcastle/logs", { recursive: true });
+    appendFileSync(LOOP_LOG, `${line}\n`);
+  } catch { /* a log that can't be written never stops the loop */ }
+};
+// One agent run, with how long it took in the loop's log: the agents' own
+// logs carry no times, so this is where a slow step shows.
+async function timed<T>(what: string, run: () => Promise<T>): Promise<T> {
+  const start = Date.now();
+  try {
+    return await run();
+  } finally {
+    log(`${what}: ${((Date.now() - start) / 60_000).toFixed(1)} min`);
+  }
+}
+// An agent that found its sandbox broken (a service down, the app killed for
+// memory, an env file missing) says so in this tag instead of handing the
+// ticket to a person: nothing about the ticket needs one. The job fails and
+// backs off like any other failure of the loop's own.
+const sandboxFailure = (stdout: string) => stdout.match(/<sandbox-failure>([\s\S]*?)<\/sandbox-failure>/)?.[1]?.trim().slice(0, 300);
+// Sandboxes running on this machine now, whichever project's loop started them.
+const sandboxesOnMachine = () => {
+  try {
+    return sh("docker", ["ps", "--format", "{{.Image}}"]).split("\n").filter((image) => image.startsWith("sandcastle:")).length;
+  } catch {
+    return 0; // docker not answering: the sandbox's own start says so
+  }
+};
 const isLimit = (reason: string) => /usage limit|rate limit|429/i.test(reason);
 const repo = gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner");
 const me = gh("api", "user", "--jq", ".login");
@@ -915,10 +984,20 @@ let unstarted: { tickets: number[]; why: string[]; retry: boolean } = { tickets:
 // Start ready tickets in the free slots. Returns how many started.
 async function fill(): Promise<number> {
   unstarted = { tickets: [], why: [], retry: false };
-  const free = MAX_PARALLEL - running.size;
+  let free = MAX_PARALLEL - running.size;
   if (free <= 0) return 0;
   const ready = readyTickets().filter((t) => !benched(`build#${t.number}`)); // unassigned only: running tickets are claimed
   if (!ready.length) return 0;
+  if (MACHINE_MAX > 0) {
+    const onMachine = sandboxesOnMachine();
+    free = Math.min(free, MACHINE_MAX - onMachine);
+    if (free <= 0) {
+      const why = `this machine already runs ${onMachine} sandbox(es), every loop counted (AGENTS_MACHINE_MAX=${MACHINE_MAX})`;
+      unstarted = { tickets: ready.map((t) => t.number), why: [why], retry: true };
+      log(`started nothing; ${why}`);
+      return 0;
+    }
+  }
 
   const busy = [...inFlight];
   // One ready ticket and nothing building: nothing to choose between.
@@ -986,36 +1065,17 @@ async function plan(ready: Ticket[], busy: Ticket[], free: number): Promise<Tick
     .filter((t): t is Ticket => !!t);
 }
 
-// One ticket, from build to landed (or handed back).
+// One ticket, from build to landed (or handed to a person, when the agent
+// made no commits and said why on the issue).
 async function work(t: Ticket, epicPath?: string) {
   let commits: number;
-  let handBack: string | undefined;
   try {
-    ({ commits, handBack } = await build(t));
+    commits = await build(t);
   } catch (error) {
     freeBranch(t.branch); // a sandbox that died leaves its worktree; the branch and its commits stay
     release(t, String(error).slice(0, 300));
     if (isLimit(String(error))) limitReason = String(error);
     else await strike(`build#${t.number}`, `Building #${t.number}`, String(error));
-    return;
-  }
-  if (handBack) {
-    // The design critic's findings are on the issue; the work stays on the
-    // branch, and a rebuild after the person's answer starts from it.
-    gh("issue", "edit", String(t.number), "--remove-label", whoLabel(t), "--add-label", LABEL.human);
-    // Fast mode would answer a ready-for-human ticket and send it back to be
-    // built, with its re-checks again each time. It gets one such retry: a second
-    // design hand-back is asked of you, and waits for your comment.
-    const issue = ghJson<{ labels: { name: string }[]; comments: { body: string }[] }>("issue", "view", String(t.number), "--json", "labels,comments");
-    const handBacks = issue.comments.filter((c) => c.body.includes(DESIGN_HAND_BACK)).length;
-    if (handBacks > 1 && unblocks(t.epic ? t.epic.mode : modeOf(issue.labels.map((l) => l.name)))) {
-      try { gh("label", "create", LABEL.asked, "--color", "fbca04", "--force"); } catch { /* exists */ }
-      gh("issue", "edit", String(t.number), "--add-label", LABEL.asked);
-      await ask(`#${t.number} failed its design review again (${handBacks} hand-backs): the loop won't retry it by itself. Your call: ${issueUrl(t.number)}`);
-    }
-    release(t, handBack);
-    cleared(`build#${t.number}`);
-    syncTracker();
     return;
   }
   try {
@@ -1175,7 +1235,8 @@ async function keepPictures(box: sandcastle.Sandbox, t: Ticket, round: number): 
   }
 }
 
-type DesignStatus = "passed" | "fixing" | "handed back" | "not reviewed";
+// "handed back" is an older loop's: this one lands such a ticket as "unchecked".
+type DesignStatus = "passed" | "fixing" | "unchecked" | "handed back" | "not reviewed";
 // `head` is the branch's commit when the record was written: where a re-check
 // that picks the ticket up later diffs from.
 type DesignRecord = { number: number; title: string; round: number; status: DesignStatus; summary: string; findings: Finding[]; at: string; head?: string };
@@ -1317,12 +1378,27 @@ function routeElsewhere(t: Ticket, findings: Finding[], siblings: Map<number, st
   }
 }
 
-// The design rounds of one built ticket, in its sandbox. Returns why the
-// ticket goes to a person, or nothing when it goes on to the code review:
-// passed, or not photographed (the app wouldn't run in the sandbox), which is
-// said on the issue and left to verify-epic.
-async function designRounds(box: sandcastle.Sandbox, t: Ticket): Promise<string | undefined> {
-  if (!changesScreens(t)) return undefined;
+// Must-fix findings still open when their ticket lands, left for the epic's
+// check: listed on the epic for /verify-epic like the ones seen elsewhere
+// (on the ticket itself when it has no epic: its PR is reviewed by a person).
+function leaveForVerify(t: Ticket, open: Finding[], state: string) {
+  try {
+    const where = t.epic
+      ? "`/verify-epic` checks each one on the finished epic and files what still shows as a bug."
+      : "Look at them in this ticket's PR.";
+    comment(t.epic?.number ?? t.number, `## Design findings to check from #${t.number}\n\n#${t.number} (${t.title}) landed with these must-fix findings ${state}. ${where}\n\n${findingsMd(open)}\n\n${DESIGN_ELSEWHERE}`);
+  } catch (error) {
+    log(`#${t.number}: its open design findings weren't posted: ${String(error).slice(0, 200)}`);
+  }
+}
+
+// The design rounds of one built ticket, in its sandbox. They never hand the
+// ticket to a person: it goes on to the code review passed, not photographed
+// (the app wouldn't run in the sandbox), or with must-fix findings still open
+// after the last round, fixed once more and left for verify-epic. Each is
+// said on the issue.
+async function designRounds(box: sandcastle.Sandbox, t: Ticket): Promise<void> {
+  if (!changesScreens(t)) return;
   const base = t.epic ? `origin/${t.epic.branch}` : "origin/main";
   const siblings = siblingsOf(t);
   const args = { ISSUE: String(t.number), TITLE: t.title, BRANCH: t.branch, BASE: base };
@@ -1340,15 +1416,22 @@ async function designRounds(box: sandcastle.Sandbox, t: Ticket): Promise<string 
   let open: Finding[] = resume?.findings ?? [];
   let since = resume?.head ?? "";
   const first = resume ? resume.round + 1 : 1;
-  // A ticket back from a hand-back gets its re-checks again; one a restart
+  // A ticket an older loop handed back gets its re-checks again; one a restart
   // cut short gets what was left of them, and one at least.
   const last = !resume ? DESIGN_ROUNDS : resume.status === "handed back" ? resume.round + Math.max(1, DESIGN_ROUNDS - 1) : Math.max(DESIGN_ROUNDS, first);
   if (resume) log(`#${t.number}: design picks up at round ${first} with a re-check of ${open.length} must-fix finding(s) (${resume.status} at round ${resume.round})`);
   const routed = new Set<string>();
+  const fix = (round: number, findings: Finding[]) => timed(`#${t.number} design fix ${round}`, () => box.run({
+    name: `#${t.number} design fix ${round}`,
+    maxIterations: 20,
+    agent: sandcastle.claudeCode(WORKER),
+    promptFile: "./.sandcastle/design-fix-prompt.md",
+    promptArgs: { ...args, ROUND: String(round), FINDINGS: findingsMd(findings) },
+  }));
   for (let round = first; round <= last; round++) {
     const recheck = open.length > 0;
     const dir = `/tmp/design-${t.number}/round-${round}`;
-    const critic = await box.run({
+    const critic = await timed(`#${t.number} design ${round}${recheck ? " (re-check)" : ""}`, () => box.run({
       name: `#${t.number} design ${round}`,
       maxIterations: 1,
       agent: sandcastle.claudeCode(PLANNER), // judging pictures is the planner's kind of work; the fixes are the worker's
@@ -1356,21 +1439,23 @@ async function designRounds(box: sandcastle.Sandbox, t: Ticket): Promise<string 
       promptArgs: recheck
         ? { ...critics, ROUND: String(round), DIR: dir, PREVIOUS: findingsMd(open), SINCE: since || base }
         : { ...critics, ROUND: String(round), DIR: dir },
-    });
+    }));
     const review = designVerdict(critic.stdout);
     const kept = await keepPictures(box, t, round);
     const pictures = kept ? `\n\nThe pictures are on the machine that ran the loop: open \`${DESIGN_PAGE}\` (this ticket's are in \`${kept}/\`).` : "";
     if (!review?.shots) {
       const why = review?.summary ?? "the design critic gave no verdict";
       if (open.length) {
-        recordDesign(t, round, "handed back", { shots: 0, findings: open, summary: `Round ${round} couldn't photograph the screens (${why}); these findings from round ${round - 1} are unchecked.` }, undefined, await head());
-        comment(t.number, `**Needs you:** look at this ticket's screens: ${open.length} must-fix design finding(s) were never re-checked.\n\n## Design review\n\nRound ${round} couldn't photograph the screens (${why}), with these findings from round ${round - 1} unchecked:\n\n${findingsMd(open)}\n\nThe work is on \`${t.branch}\`. Relabel \`${whoLabel(t)}\` once you've looked.\n\n${DESIGN_HAND_BACK}`);
-        return `design review: round ${round} not photographed, ${open.length} must-fix finding(s) unchecked`;
+        recordDesign(t, round, "unchecked", { shots: 0, findings: open, summary: `Round ${round} couldn't photograph the screens (${why}); these findings from round ${round - 1} were fixed but not re-checked.` });
+        leaveForVerify(t, open, `fixed but never re-checked: round ${round} couldn't photograph the screens (${why})`);
+        comment(t.number, `## Design review\n\n**Lands with ${open.length} must-fix finding(s) fixed but not re-checked**: round ${round} couldn't photograph the screens (${why}). ${t.epic ? `They are listed on epic #${t.epic.number}, and the epic's verify step checks each one.` : "They are listed below."}\n\n${findingsMd(open)}`);
+        log(`#${t.number}: design round ${round} not photographed; ${open.length} must-fix finding(s) left for verify-epic`);
+        return;
       }
       recordDesign(t, round, "not reviewed", undefined, why);
       comment(t.number, `## Design review\n\nThe screens were **not reviewed**: ${why}. The ticket lands on its code review alone; the epic's verify step looks at its screens.`);
       log(`#${t.number}: design not reviewed: ${why.slice(0, 200)}`);
-      return undefined;
+      return;
     }
     const mine = review.findings.filter(ownFinding);
     const parked = review.findings.length - mine.length;
@@ -1382,28 +1467,27 @@ async function designRounds(box: sandcastle.Sandbox, t: Ticket): Promise<string 
       recordDesign(t, round, "passed", review);
       comment(t.number, `## Design review\n\n**Passed** in round ${round}, on ${review.shots} screenshot(s)${rest ? `, with ${rest} smaller finding(s) left` : ""}. ${review.summary}${aside}${rest ? `\n\n${findingsMd(mine)}` : ""}${pictures}`);
       log(`#${t.number}: design passed in round ${round}`);
-      return undefined;
+      return;
     }
     if (round === last) {
-      recordDesign(t, round, "handed back", review, undefined, await head());
-      comment(t.number, `**Needs you:** say what to do about ${open.length} must-fix design finding(s) still open after ${round} round(s).\n\n## Design review\n\n**${open.length} must-fix finding(s) still open** after ${round} round(s), on ${review.shots} screenshot(s). ${review.summary}${aside}\n\n${findingsMd(mine)}\n\nThe work is on \`${t.branch}\`. Comment what to do (or fix it there), then relabel \`${whoLabel(t)}\`: the next round re-checks these findings against your answer.${pictures}\n\n${DESIGN_HAND_BACK}`);
-      return `design review: ${open.length} must-fix finding(s) open after ${round} round(s)`;
+      // Every finding names its fix: one more fix run, then the ticket lands
+      // and the epic's check judges the result, instead of a person being
+      // asked "what to do" about a fix that is already written down.
+      await fix(round, mine);
+      recordDesign(t, round, "unchecked", review);
+      leaveForVerify(t, open, `fixed once more after round ${round}, the last, and not re-checked`);
+      comment(t.number, `## Design review\n\n**Lands with ${open.length} must-fix finding(s) fixed once more but not re-checked**, after ${round} round(s) on ${review.shots} screenshot(s). ${review.summary}${aside} ${t.epic ? `They are listed on epic #${t.epic.number}, and the epic's verify step checks each one.` : ""}\n\n${findingsMd(mine)}${pictures}`);
+      log(`#${t.number}: design round ${round}, the last: ${open.length} must still open; fixed once more and left for verify-epic`);
+      return;
     }
     since = await head();
     recordDesign(t, round, "fixing", review, undefined, since);
     log(`#${t.number}: design round ${round}${recheck ? " (re-check)" : ""}: ${open.length} must, ${rest} should${parked ? `, ${parked} elsewhere` : ""}; fixing`);
-    await box.run({
-      name: `#${t.number} design fix ${round}`,
-      maxIterations: 20,
-      agent: sandcastle.claudeCode(WORKER),
-      promptFile: "./.sandcastle/design-fix-prompt.md",
-      promptArgs: { ...args, ROUND: String(round), FINDINGS: findingsMd(mine) },
-    });
+    await fix(round, mine);
   }
-  return undefined;
 }
 
-async function build(t: Ticket): Promise<{ commits: number; handBack?: string }> {
+async function build(t: Ticket): Promise<number> {
   // A Run ticket tests the branch it was cut from: the epic's, or main.
   const base = t.epic ? t.epic.branch : "main";
   const sha = t.kind === "suite" ? git(undefined, "rev-parse", `origin/${base}`) : "";
@@ -1414,27 +1498,60 @@ async function build(t: Ticket): Promise<{ commits: number; handBack?: string }>
     const suiteArgs = t.kind === "suite"
       ? { BASE: `origin/${base}`, REF: base, SHA: sha, REPO: repo, CONFIRM_VIA: suite?.confirmVia ?? "", ...hostArgs }
       : {};
-    await box.run({
+    const built = await timed(`#${t.number} ${t.kind === "suite" ? "suite run" : t.kind}`, () => box.run({
       name: `#${t.number}`,
       maxIterations: 100,
       agent: sandcastle.claudeCode(WORKER),
       promptFile: t.kind === "bug" ? "./.sandcastle/bug-prompt.md" : t.kind === "suite" ? "./.sandcastle/suite-prompt.md" : "./.sandcastle/implement-prompt.md",
       promptArgs: { ISSUE: String(t.number), TITLE: t.title, BRANCH: t.branch, ...suiteArgs },
-    });
-    if (t.kind === "suite" || !unlanded(t)) return { commits: unlanded(t) }; // a run has nothing to review
-    const handBack = await designRounds(box, t);
-    if (handBack) return { commits: unlanded(t), handBack };
-    await box.run({
+    }));
+    // The sandbox failed, not the ticket: thrown, so the job backs off and is
+    // tried again (work() releases the ticket; its commits stay on its branch).
+    const broken = sandboxFailure(built.stdout);
+    if (broken && (t.kind === "suite" || !unlanded(t))) throw new Error(`the sandbox couldn't do the work: ${broken}`);
+    if (t.kind === "suite" || !unlanded(t)) return unlanded(t); // a run has nothing to review
+    await designRounds(box, t);
+    await timed(`#${t.number} review`, () => box.run({
       name: `#${t.number} review`,
       maxIterations: 1,
       agent: sandcastle.claudeCode(WORKER),
       promptFile: "./.sandcastle/review-prompt.md",
       promptArgs: { ISSUE: String(t.number), BRANCH: t.branch, BASE: t.epic ? `origin/${t.epic.branch}` : "origin/main" },
-    });
-    return { commits: unlanded(t) };
+    }));
+    await checkBeforeLanding(box, t);
+    return unlanded(t);
   } finally {
     await box.close();
   }
+}
+
+// AGENTS_CHECK, run by the loop in the ticket's sandbox once the review is
+// done. Red: one fix run gets the output, and the check runs again. Still
+// red: said on the issue, and the ticket lands (CI is the judge from there);
+// holding it would trade a red CI run for a ticket waiting on a person.
+async function checkBeforeLanding(box: sandcastle.Sandbox, t: Ticket) {
+  if (!CHECK) return;
+  const run = async () => {
+    try {
+      const out = await box.exec(`if [ -f .sandcastle/sandbox-env ]; then . .sandcastle/sandbox-env; fi; timeout 900 sh -c '${CHECK.replaceAll("'", `'\\''`)}' 2>&1`);
+      return { ok: out.exitCode === 0, tail: out.stdout.split("\n").slice(-60).join("\n") };
+    } catch (error) {
+      return { ok: false, tail: String(error).slice(0, 2000) };
+    }
+  };
+  let result = await run();
+  if (result.ok) return;
+  log(`#${t.number}: \`${CHECK}\` is red after the review; one fix run`);
+  await timed(`#${t.number} check fix`, () => box.run({
+    name: `#${t.number} check fix`,
+    maxIterations: 1,
+    agent: sandcastle.claudeCode(WORKER),
+    prompt: `# TASK\n\nThe project's check, \`${CHECK}\`, fails on branch \`${t.branch}\` (issue #${t.number}), which is about to land. Its last lines:\n\n\`\`\`\n${result.tail}\n\`\`\`\n\nMake the check green by fixing what it reports, preserving behaviour. Keep to what it reports in the files this branch changed (\`git diff --name-only ${t.epic ? `origin/${t.epic.branch}` : "origin/main"}...${t.branch}\`); a failure in a file the branch didn't touch is left alone and said in your last message. Run the check again (\`timeout 900 ${CHECK}\`), in the foreground, until it passes or only such failures are left. Commit to \`${t.branch}\`. Don't push, merge other branches, open PRs or touch the issue.\n\nWhen the project has a \`.sandcastle/sandbox-env\`, \`source\` it first. Stop every process you started.\n\nOnce done, output <promise>COMPLETE</promise>.`,
+  }));
+  result = await run();
+  if (result.ok) return;
+  comment(t.number, `## Check before landing\n\n\`${CHECK}\` was still red after a fix run. The ticket landed anyway: the epic's CI run is the judge from here. Its last lines:\n\n\`\`\`\n${result.tail.slice(-3000)}\n\`\`\``);
+  log(`#${t.number}: \`${CHECK}\` still red after a fix run; landing anyway`);
 }
 
 async function land(t: Ticket, epicPath?: string): Promise<boolean> {

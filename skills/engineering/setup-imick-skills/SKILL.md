@@ -112,6 +112,10 @@ On **yes**:
    - in `.sandcastle/Dockerfile`, between the `# --- project additions ---` markers, install the apt packages (e.g. `postgresql`, `redis-server`); a template update leaves that block alone,
    - write `.sandcastle/sandbox-setup.sh`, which the loop runs in every sandbox after the install, as the `agent` user, from the project root: start each service detached with its output in a file (e.g. `initdb` and `pg_ctl -l` into a folder under `$HOME`, `redis-server --daemonize yes`), run the migrations and seeds, and write the exports (`DATABASE_URL`, `REDIS_URL`, …) to `.sandcastle/sandbox-env`, which agents source before running tests.
 
+   - write `.sandcastle/sandbox-check.sh`, which the loop runs after the setup: it exits non-zero, with one line saying why, when the sandbox can't do its work (a variable the app needs is missing from `sandbox-env`, the database doesn't answer, the app's health route doesn't come up within a minute). A red check fails the sandbox and the loop tries again later; without it an agent spends its run finding out, then hands the ticket to a person.
+
+   Ask for the project's lint and format check as one command (what CI's lint step runs, e.g. `pnpm lint`) and put it in `.sandcastle/.env.example` and the user's `.env` as `AGENTS_CHECK`: the loop runs it on every ticket before it lands.
+
    Then build the image: `npx sandcastle docker build-image`.
 5. **Secrets**: tell the user to copy `.sandcastle/.env.example` to `.sandcastle/.env` (gitignored) and fill it themselves; never ask for or handle the values:
    - `CLAUDE_CODE_OAUTH_TOKEN`: the same clipboard routine as Section E, writing to the file instead of a secret.

@@ -1,4 +1,4 @@
-# Agent loop image: Sandcastle's default plus a headless Chromium.
+# Agent loop image: Sandcastle's default plus a headless Chromium and agent-browser.
 FROM node:24-bookworm
 
 # Install system dependencies
@@ -21,6 +21,14 @@ RUN npx -y playwright@latest install --with-deps chromium \
   && chmod -R a+rx /root/.cache/ms-playwright \
   && mv /root/.cache/ms-playwright /opt/ms-playwright
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+
+# agent-browser, on that same Chromium: the loop's prompts have agents look at
+# screens with it, and without it each run fetched it with npx or wrote its own
+# Playwright script first.
+RUN npm install -g agent-browser@0.31.1 \
+  && ln -s "$(find /opt/ms-playwright -type f -name chrome | head -1)" /usr/local/bin/chromium
+ENV AGENT_BROWSER_EXECUTABLE_PATH=/usr/local/bin/chromium
+ENV AGENT_BROWSER_ARGS=--no-sandbox
 
 # --- project additions ---
 # What this project's tests need in the sandbox: apt packages for its services,

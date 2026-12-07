@@ -14,9 +14,9 @@ The agent loop's pipeline, in a session, on one epic. You coordinate; one subage
 ## 0. Before the first ticket
 
 1. **`run-epic check <epic>`.** It stops when the checkout is dirty, `gh` is logged out, or the epic isn't `manual` (exit 2). On exit 2, ask the user to add the `manual` label and run again; if they refuse, stop. `--force` runs a non-manual epic only when the user says the loop is off.
-2. **Permissions.** This run is unattended and lasts hours. Ask the user, once: is the session in a mode where tool calls won't prompt (auto mode, or an allowlist covering `git`, `gh`, the package manager and the test runners)? If not, stop and ask them to switch (`shift+tab` or `/permissions`); never change settings yourself.
-3. **Services.** `check` prints what `.sandcastle/sandbox-setup.sh` starts in a sandbox and the project's dev-up command. Check they are running on this machine (a quick port probe or the project's own status command). If not, **ask before starting them**; start them only on a yes, with the project's own command.
-4. Tell the user the plan in three lines: the epic, how many tickets are ready now and blocked, and that you will report at the end (and in Slack when `check` shows a webhook). Then start; don't ask again until the epic is built.
+2. **Permissions.** This run is unattended and lasts hours, so it needs a mode where tool calls won't prompt (auto mode, or an allowlist covering `git`, `gh`, the package manager and the test runners). Say so in the plan (step 4) and start: a prompt that does appear tells the user to switch (`shift+tab` or `/permissions`). Never change settings yourself.
+3. **Services.** `check` prints what `.sandcastle/sandbox-setup.sh` starts in a sandbox and the project's dev-up command. Check they are running on this machine (a quick port probe or the project's own status command). If not, start them with the project's own command, and say in the plan what you started.
+4. Tell the user the plan in three lines: the epic, how many tickets are ready now and blocked, and that you will report at the end (and in Slack when `check` shows a webhook). Then start, without waiting for an answer.
 
 ## 1. One ticket, start to finish
 

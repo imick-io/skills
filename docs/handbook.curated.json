@@ -2295,7 +2295,7 @@
     {
       "title": "Build & fix",
       "who": "Agent loop",
-      "body": "The loop picks every ready, unblocked ticket, plans which can run in parallel, and works each in a Docker sandbox: tests first, then a code review. With a DESIGN.md, a ticket that changes screens gets design rounds in between: an agent that didn't build them photographs the ticket's own screens and judges them once; its must-fix findings are fixed and re-checked, three rounds at most, and what it sees outside the ticket goes to the ticket that owns it or to the epic's verify step. Epic tickets land on the epic branch and close; others arrive as PRs. A ticket it can't finish goes to a person.",
+      "body": "The loop picks every ready, unblocked ticket, plans which can run in parallel, and works each in a Docker sandbox: tests first, then a code review. With a DESIGN.md, a ticket that changes screens gets design rounds in between: an agent that didn't build them photographs the ticket's own screens and judges them once; its must-fix findings are fixed and re-checked, three rounds at most, and what is still open or outside the ticket goes to the epic's verify step. Epic tickets land on the epic branch and close; others arrive as PRs. An agent decides what can be undone and says so on the issue; only what needs a person (money, credentials, a call against the brief) goes to one.",
       "tags": [
         {
           "label": "ready-for-agent",
