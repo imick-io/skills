@@ -4,6 +4,7 @@
 //
 //   node tracker/build.mjs          build and open
 //   node tracker/build.mjs --no-open
+//   node tracker/build.mjs --full    ignore the cache, read every issue again
 //
 // Hosted on Vercel, `render()` builds the page on request instead (see
 // tracker/api/index.mjs): with GITHUB_TOKEN set it calls GitHub's GraphQL API
@@ -14,22 +15,31 @@
 // <suite>" tickets, see its README), a Test suites tab reads the suite files
 // on the default branch and tells, from each suite's last green run and the
 // commits since, whether it is stale. That needs Contents: read on the token.
+//
+// A build after the first reads only what changed: every open issue, and the
+// closed ones updated since the last build; the rest comes from a cache in
+// the git folder (.git/tracker-cache.json). `--full` reads everything again.
 
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+import { Script } from "node:vm";
 import { existsSync as loopFileExists, readFileSync as loopFileRead } from "node:fs";
 import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const OUT = join(dirname(fileURLToPath(import.meta.url)), "index.html");
+// `gh` without blocking, so the reads that don't depend on each other (open
+// issues, closed ones, PRs, suites) run side by side.
+const gh = async (args) => (await promisify(execFile)("gh", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })).stdout;
 
 // ---------------------------------------------------------------------------
 // Fetch
 // ---------------------------------------------------------------------------
 
-const QUERY = `query($owner: String!, $name: String!, $after: String) {
+const QUERY = `query($owner: String!, $name: String!, $after: String, $states: [IssueState!], $since: DateTime) {
   repository(owner: $owner, name: $name) {
-    issues(first: 100, after: $after, orderBy: { field: CREATED_AT, direction: ASC }) {
+    issues(first: 100, after: $after, states: $states, filterBy: { since: $since }, orderBy: { field: CREATED_AT, direction: ASC }) {
       pageInfo { hasNextPage endCursor }
       nodes {
         number title body state stateReason url closedAt createdAt
@@ -37,7 +47,7 @@ const QUERY = `query($owner: String!, $name: String!, $after: String) {
         milestone { title }
         assignees(first: 5) { nodes { login } }
         blockedBy(first: 50) { nodes { number } }
-        comments(last: 1) { nodes { body createdAt } }
+        comments(last: 12) { nodes { body createdAt } }
       }
     }
   }
@@ -65,7 +75,7 @@ async function graphql(query, variables) {
   }
   const args = ["api", "graphql", "-f", `query=${query}`];
   for (const [k, v] of Object.entries(variables)) if (v != null) args.push("-F", `${k}=${v}`);
-  return JSON.parse(execFileSync("gh", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })).data;
+  return JSON.parse(await gh(args)).data;
 }
 
 // REST, for what GraphQL doesn't offer (comparing two commits).
@@ -76,7 +86,7 @@ async function rest(path) {
     if (!res.ok) throw new Error(`GitHub REST: ${res.status} ${path}`);
     return res.json();
   }
-  return JSON.parse(execFileSync("gh", ["api", path], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }));
+  return JSON.parse(await gh(["api", path]));
 }
 
 // The slow suites: test-suites/*.md on the default branch, each a frontmatter
@@ -120,39 +130,109 @@ function matchesGlob(file, glob) {
 }
 
 // Open PRs by head branch, for an epic's "merge" status.
+// Each with the state of its last commit's checks (SUCCESS, FAILURE, PENDING…),
+// when the token can read them; without, the PRs alone.
 async function fetchOpenPrs(REPO) {
-  const data = await graphql(`query($owner: String!, $name: String!) {
+  const query = (ci) => graphql(`query($owner: String!, $name: String!) {
     repository(owner: $owner, name: $name) {
-      pullRequests(first: 100, states: OPEN) { nodes { number url title headRefName } }
+      pullRequests(first: 100, states: OPEN) { nodes { number url title headRefName ${ci ? "commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }" : ""} } }
     }
   }`, { owner: REPO.owner, name: REPO.name });
-  return new Map(data.repository.pullRequests.nodes.map((p) => [p.headRefName, { number: p.number, url: p.url, title: p.title }]));
+  let data;
+  try { data = await query(true); } catch { data = await query(false); }
+  return new Map(data.repository.pullRequests.nodes.map((p) => [p.headRefName, { number: p.number, url: p.url, title: p.title, ci: p.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null }]));
 }
 
-async function fetchIssues(REPO) {
+// What the loop wrote on an issue, read from its last comments once and kept
+// small: the calls it made for the person ("Decided by the loop", "Assumed by
+// the loop"), how often an agent handed the issue to them ("Needs you:"), and
+// where its design review ended.
+const AI_COMMENT = /^> \*This was generated by AI/;
+function notesOf(comments) {
+  const decided = [];
+  let handBacks = 0, design = null;
+  for (const c of comments) {
+    const body = c.body ?? "";
+    for (const m of body.matchAll(/\*\*(Decided|Assumed) by the loop\*\*[ \t]*(?:\((\d+)%\))?[ \t]*:?[ \t]*(.+)/g))
+      decided.push({ kind: m[1].toLowerCase(), pct: m[2] ? Number(m[2]) : null, text: m[3].trim().slice(0, 300), at: c.createdAt });
+    if (AI_COMMENT.test(body) && /\*\*Needs you:\*\*/.test(body)) handBacks++;
+    if (/^## Design review/m.test(body)) {
+      design = /\*\*Passed\*\*/.test(body) ? "passed"
+        : /not re-checked/.test(body) ? "unchecked"
+        : /\*\*not reviewed\*\*/.test(body) ? "not reviewed"
+        : /must-fix finding\(s\) still open|never re-checked/.test(body) ? "open" : design;
+    }
+  }
+  return { decided, handBacks, design };
+}
+const mapIssue = (i) => ({
+  number: i.number,
+  title: i.title,
+  open: i.state === "OPEN",
+  notPlanned: i.stateReason === "NOT_PLANNED",
+  url: i.url,
+  closedAt: i.closedAt,
+  createdAt: i.createdAt,
+  labels: i.labels.nodes.map((l) => l.name),
+  milestone: i.milestone?.title ?? null,
+  assigned: i.assignees.nodes.length > 0,
+  assignees: i.assignees.nodes.map((a) => a.login),
+  body: i.body ?? "",
+  lastComment: i.comments.nodes.at(-1) ?? null,
+  notes: notesOf(i.comments.nodes),
+  blockedBy: i.blockedBy.nodes.map((b) => b.number),
+});
+async function issuePages(REPO, states, since) {
   const all = [];
   let after = null;
   do {
-    const page = (await graphql(QUERY, { owner: REPO.owner, name: REPO.name, after })).repository.issues;
+    const page = (await graphql(QUERY, { owner: REPO.owner, name: REPO.name, after, states, since })).repository.issues;
     all.push(...page.nodes);
     after = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
   } while (after);
-  return all.map((i) => ({
-    number: i.number,
-    title: i.title,
-    open: i.state === "OPEN",
-    notPlanned: i.stateReason === "NOT_PLANNED",
-    url: i.url,
-    closedAt: i.closedAt,
-    createdAt: i.createdAt,
-    labels: i.labels.nodes.map((l) => l.name),
-    milestone: i.milestone?.title ?? null,
-    assigned: i.assignees.nodes.length > 0,
-    assignees: i.assignees.nodes.map((a) => a.login),
-    body: i.body ?? "",
-    lastComment: i.comments.nodes[0] ?? null,
-    blockedBy: i.blockedBy.nodes.map((b) => b.number),
-  }));
+  return all.map(mapIssue);
+}
+
+// The issues as of the last build, in the repo's git folder and in memory.
+// The git folder, not tracker/: issue bodies of a private repo must never sit
+// where a deploy of tracker/ would upload and serve them. A hosted instance
+// has no git folder, and keeps the cache in memory while it is warm. A closed issue only changes
+// when GitHub says it was updated, so the next build asks for the open issues
+// and for the closed ones updated since, and keeps the rest. An open issue is
+// always read again: its blockers can change without touching it.
+const CACHE_FILE = (() => {
+  try {
+    return join(execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(), "tracker-cache.json");
+  } catch { return null; }
+})();
+const CACHE_VERSION = 1;
+let memory = null;
+function readCache(slug) {
+  if (process.argv.includes("--full")) return null;
+  if (memory?.repo === slug) return memory;
+  if (!CACHE_FILE) return null;
+  try {
+    const c = JSON.parse(loopFileRead(CACHE_FILE, "utf8"));
+    return c.v === CACHE_VERSION && c.repo === slug && Array.isArray(c.issues) ? c : null;
+  } catch { return null; }
+}
+async function fetchIssues(REPO) {
+  const slug = `${REPO.owner}/${REPO.name}`;
+  const cache = readCache(slug);
+  const at = new Date().toISOString();
+  let issues;
+  if (cache) {
+    // Ten minutes of overlap: GitHub's clock and this one's needn't agree.
+    const since = new Date(Date.parse(cache.at) - 600_000).toISOString();
+    const [open, closed] = await Promise.all([issuePages(REPO, "OPEN"), issuePages(REPO, "CLOSED", since)]);
+    const merged = new Map(cache.issues.filter((i) => !i.open).map((i) => [i.number, i]));
+    for (const i of closed) merged.set(i.number, i);
+    for (const i of open) merged.set(i.number, i);
+    issues = [...merged.values()].sort((x, y) => x.number - y.number);
+  } else issues = await issuePages(REPO);
+  memory = { v: CACHE_VERSION, repo: slug, at, issues };
+  if (CACHE_FILE) try { writeFileSync(CACHE_FILE, JSON.stringify(memory)); } catch { /* memory holds it */ }
+  return issues;
 }
 
 // ---------------------------------------------------------------------------
@@ -296,6 +376,65 @@ function runOf(i) {
   };
 }
 
+// Why a ticket is stuck on a person, read from its "Needs you" line and its
+// title. Three of these are the loop's own business (its sandbox, a design
+// finding, a merge conflict): they are named so a ticket that shouldn't have
+// reached a person stands out from one that needs them.
+const STUCK = { step: "your step", suite: "suite", verify: "verify call", conflict: "conflict", design: "design", sandbox: "sandbox", money: "money", access: "access", call: "your call" };
+const LOOPS_OWN = ["sandbox", "design", "conflict"];
+function stuckKind(i) {
+  const text = `${needsOf(i) ?? ""} ${i.title}`;
+  if (has(i, "human-step")) return "step"; // planned as yours; red because work now waits on it
+  if (has(i, "suite-run")) return "suite";
+  if (/^Verify-epic: needs a person/i.test(i.title)) return "verify";
+  if (/\bconflicts?\b/i.test(text)) return "conflict";
+  if (/design (review|finding)|must-fix/i.test(text)) return "design";
+  if (/sandbox|out of memory|exit 137|didn['’]t come up|timed? ?out|isn['’]t running|not running/i.test(text)) return "sandbox";
+  if (/\$\s?\d|\b(buy|purchase|pay|paid|payment|credits?|invoice|subscription)\b/i.test(text)) return "money";
+  if (/credential|secret|\btokens?\b|api key|\bkeys?\b|\baccount\b|sign in|log ?in|\bSSO\b|\baccess\b|permission|\bdevice\b|simulator|production/i.test(text)) return "access";
+  return "call";
+}
+
+// The loop's own log, when this page is built on the machine it runs on
+// (.sandcastle/logs/loop.log): how long each agent run took, per ticket, and
+// what failed in the last day. Null anywhere else.
+const loopRoot = (() => {
+  try {
+    // The loop runs from the main checkout, whichever worktree this is built in.
+    const gitDir = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return loopFileExists(join(dirname(gitDir), ".sandcastle/main.mts")) ? { gitDir, root: dirname(gitDir) } : null;
+  } catch { return null; }
+})();
+const STEP = (what) => /^design fix/.test(what) ? "design fix" : /^design/.test(what) ? "design" : /^check fix/.test(what) ? "lint fix" : /^review/.test(what) ? "review" : /^suite/.test(what) ? "suite" : "build";
+function loopLog() {
+  if (!loopRoot) return null;
+  let text = "";
+  for (const f of ["loop.log.1", "loop.log"]) try { text += loopFileRead(join(loopRoot.root, ".sandcastle/logs", f), "utf8"); } catch { /* not there */ }
+  if (!text) return null;
+  const times = new Map(); // ticket → { total, steps: { build: min, … }, runs }
+  const dayAgo = Date.now() - 86_400_000;
+  const day = { minutes: 0, runs: 0, retries: 0, sandbox: 0, slowest: null };
+  for (const line of text.split("\n")) {
+    const at = Date.parse(line.slice(8, 32));
+    const run = line.match(/^\[agents \S+\] #(\d+) ([a-z][a-z0-9 ()-]*?): ([\d.]+) min$/);
+    if (run) {
+      const n = Number(run[1]), min = Number(run[3]), step = STEP(run[2]);
+      const t = times.get(n) ?? { total: 0, steps: {}, runs: 0 };
+      t.total += min; t.runs++; t.steps[step] = (t.steps[step] ?? 0) + min;
+      times.set(n, t);
+      if (at > dayAgo) {
+        day.minutes += min; day.runs++;
+        if (!day.slowest || min > day.slowest.minutes) day.slowest = { number: n, what: run[2], minutes: Math.round(min) };
+      }
+    } else if (at > dayAgo) {
+      if (/next try in \d+ min \(strike/.test(line)) day.retries++;
+      if (/the sandbox couldn['’]t do the work/.test(line)) day.sandbox++;
+    }
+  }
+  return { times, day: { ...day, minutes: Math.round(day.minutes) } };
+}
+const logged = loopLog();
+
 const tickets = issues.filter(isTicket).map((i) => {
   const epic = epicOf(i);
   // The loop builds nothing under a needs-design epic: a ticket it would
@@ -308,6 +447,12 @@ const tickets = issues.filter(isTicket).map((i) => {
     status: designHold ? "blocked" : ticketStatus(i),
     designHold,
     needs: needsOf(i),
+    stuck: has(i, "ready-for-human") && i.open ? stuckKind(i) : null,
+    decided: i.notes?.decided ?? [],
+    handBacks: i.notes?.handBacks ?? 0,
+    design: i.notes?.design ?? null,
+    fromVerify: /Found by verify-epic/.test(i.body),
+    time: logged?.times.has(i.number) ? { total: Math.round(logged.times.get(i.number).total), runs: logged.times.get(i.number).runs, steps: Object.fromEntries(Object.entries(logged.times.get(i.number).steps).map(([k, v]) => [k, Math.round(v)])) } : null,
     run: runOf(i),
     agent: has(i, "ready-for-agent") || has(i, "ready-for-agent-debugging"),
     holding: null,
@@ -354,6 +499,17 @@ const epicData = epics.map((e) => {
     blockedBy: e.blockedBy,
     openBlockers: openBlockers(e).map((b) => b.number),
     total: ts.length,
+    pr: e.open ? epicPr(e) : null,
+    // How the build went, not only how far it is: calls the loop made for you,
+    // tickets an agent handed to you at least once, bugs its verify step filed,
+    // and the agents' hours on it (from the loop's log, on its machine).
+    stats: {
+      decided: ts.reduce((n, t) => n + t.decided.length, 0),
+      handedBack: ts.filter((t) => t.handBacks > 0).length,
+      verifyBugs: ts.filter((t) => t.fromVerify).length,
+      unchecked: ts.filter((t) => t.design === "unchecked" || t.design === "open").length,
+      minutes: ts.reduce((n, t) => n + (t.time?.total ?? 0), 0),
+    },
     done: ts.filter((t) => t.status === "done" || t.status === "dropped").length,
     counts: Object.fromEntries(Object.keys(TICKET_STATUS).map((s) => [s, ts.filter((t) => t.status === s).length])),
   };
@@ -593,11 +749,9 @@ loopQueue.blocked = [...blockedBy.values()].sort((a, b) => b.holds.length - a.ho
 // runs on: its status file (.git/agent-loop-status.json, written on every
 // pass and before every sleep) and a stop request. Null anywhere else.
 function loopStatus() {
+  if (!loopRoot) return null;
   try {
-    // The loop runs from the main checkout, whichever worktree this is built in.
-    const gitDir = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-    const root = dirname(gitDir);
-    if (!loopFileExists(join(root, ".sandcastle/main.mts"))) return null;
+    const { gitDir, root } = loopRoot;
     const stop = loopFileExists(join(root, ".sandcastle/STOP"));
     let read = null;
     try { read = JSON.parse(loopFileRead(join(gitDir, "agent-loop-status.json"), "utf8")); } catch { /* never ran, or exited cleanly */ }
@@ -613,8 +767,28 @@ function loopStatus() {
   } catch { return null; }
 }
 
+// The calls the loop made in a person's place over the last two weeks, newest
+// first: on the roadmap they are the review queue of an autonomous loop.
+const DECIDED_DAYS = 14;
+const decisionsMade = issues.flatMap((i) => (i.notes?.decided ?? [])
+  .filter((d) => Date.now() - Date.parse(d.at) < DECIDED_DAYS * 86_400_000)
+  .map((d) => ({ ...d, number: i.number, epic: (has(i, "epic") ? i : epicOf(i))?.number ?? null })))
+  .sort((a, b) => b.at.localeCompare(a.at));
+// The last day, from GitHub (tickets closed as done, everywhere) and from the
+// loop's log (its machine only).
+const dayAgo = Date.now() - 86_400_000;
+const lastDay = {
+  landed: tickets.filter((t) => t.status === "done" && t.closedAt && Date.parse(t.closedAt) > dayAgo).length,
+  decided: decisionsMade.filter((d) => Date.parse(d.at) > dayAgo).length,
+  log: logged?.day ?? null,
+};
+
 const data = {
-  loop: { status: loopStatus(), ...loopQueue },
+  loop: { status: loopStatus(), ...loopQueue, lastDay },
+  decisions: decisionsMade,
+  decidedDays: DECIDED_DAYS,
+  stuckKinds: STUCK,
+  loopsOwn: LOOPS_OWN,
   generatedAt: new Date().toISOString(),
   repo: `${REPO.owner}/${REPO.name}`,
   branch: suiteFiles.branch,
@@ -757,7 +931,42 @@ details.spec > .spec { border: 0; padding: 0; margin: 10px 0 0; }
 .rm.focus svg.lines g.hot .dot, .rm svg.lines .dot.hot { fill: var(--link); opacity: 1; }
 .rm.focus .ep:not(.hot) { opacity: .4; }
 .rm .ep { transition: opacity .12s; }
-.rm-col { display: flex; flex-direction: column; gap: 16px; width: 290px; position: relative; z-index: 1; }
+.rm-col { display: flex; flex-direction: column; gap: 16px; width: 320px; position: relative; z-index: 1; }
+/* The roadmap is the page most people stay on: it gets the window's width. */
+body.wide .wrap { max-width: min(1900px, 97vw); }
+/* Done tickets of an open epic fold to one line: what is left is what you read. */
+details.done-fold { margin-top: 6px; }
+details.done-fold > summary { cursor: pointer; font-size: 12px; color: var(--done); font-weight: 600; }
+details.done-fold .chips { margin-top: 6px; }
+.ep .ep-counts { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 6px; }
+.ep .ep-counts span { font-size: 11.5px; font-weight: 600; padding: 0 6px; border-radius: 999px; color: var(--k); background: var(--ks); }
+.ep .ep-counts span.you { color: #fff; background: var(--you); }
+.ep .ep-how { font-size: 12px; color: var(--muted); margin-top: 6px; display: flex; flex-wrap: wrap; gap: 2px 10px; }
+.ep .ep-how .ci { font-weight: 700; }
+.ep .ep-how .ci.ok { color: var(--done); } .ep .ep-how .ci.bad { color: var(--you); } .ep .ep-how .ci.wait { color: var(--triage); }
+.ep .ep-how .flag { color: var(--triage); font-weight: 600; }
+.chip .run-tag.decided { color: var(--queued); border-color: var(--queued); }
+.chip .run-tag.unchecked { color: var(--triage); border-color: var(--triage); }
+.chip.has-tags { flex-wrap: wrap; row-gap: 2px; }
+/* What waits on you, first thing on the roadmap, most held up first. */
+.you-bar { background: var(--surface); border: 1px solid var(--you); border-left: 4px solid var(--you); border-radius: 10px; padding: 10px 14px; margin-bottom: 12px; font-size: 14px; }
+.you-bar.clear { border-color: var(--border); border-left-color: var(--done); }
+.you-bar .row { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; margin-top: 6px; }
+.you-bar .row .kind { flex: 0 0 auto; font-size: 10.5px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; padding: 0 6px; border-radius: 4px; color: #fff; background: var(--you); }
+.you-bar .row .kind.own { background: var(--triage); }
+.you-bar .row .kind.design { background: var(--design); }
+.you-bar .row .needs { color: var(--muted); flex: 1 1 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.you-bar .row .holds { font-size: 12px; color: var(--triage); font-weight: 600; white-space: nowrap; }
+.you-bar details > summary { cursor: pointer; color: var(--link); margin-top: 6px; }
+details.strip .dec { display: grid; grid-template-columns: auto 1fr auto; gap: 2px 10px; align-items: baseline; padding: 5px 0; border-top: 1px solid var(--border); font-size: 13.5px; }
+details.strip .dec.new .what { font-weight: 600; }
+details.strip .dec .pct { font-variant-numeric: tabular-nums; color: var(--queued); font-weight: 700; }
+details.strip .dec .on, details.strip .dec .when { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+details.strip .dec .on { grid-column: 2; }
+details.fold-key > summary { cursor: pointer; color: var(--muted); font-size: 13px; margin-bottom: 8px; }
+.rm-done-line { font-size: 13.5px; color: var(--muted); margin: 0 0 10px; }
+.rm-done-line > summary { cursor: pointer; }
+.rm-done-line b { color: var(--done); }
 .rm-step { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
 .ep { background: var(--surface); border: 1px solid var(--border); border-top: 4px solid var(--c); border-radius: 10px; padding: 10px 12px; }
 .ep .ep-title { font-weight: 650; display: flex; gap: 6px; align-items: baseline; }
@@ -929,11 +1138,15 @@ label.check { display: inline-flex; gap: 6px; align-items: center; font-size: 14
       <label for="rm-version">Version</label> <select id="rm-version"></select>
       <label class="check"><input type="checkbox" id="rm-tickets" checked> Show tickets inside planned epics</label>
       <label class="check"><input type="checkbox" id="rm-hide-done"> Hide done tickets</label>
+      <label class="check"><input type="checkbox" id="rm-done-epics"> Show done epics</label>
     </div>
-    <div class="legend" id="roadmap-legend" style="margin-bottom:12px"></div>
+    <details class="fold-key" id="rm-key"><summary>Key: what the colours and tags mean</summary><div class="legend" id="roadmap-legend" style="margin-bottom:12px"></div></details>
+    <div id="rm-you"></div>
     <div id="rm-loop"></div>
     <div id="rm-banner"></div>
+    <div id="rm-decided"></div>
     <div id="rm-outside"></div>
+    <div id="rm-done"></div>
     <div class="rm-scroll"><div class="rm" id="rm"></div></div>
     <h2>Progress</h2>
     <div class="table-scroll"><table id="epic-table"></table></div>
@@ -977,6 +1190,7 @@ function showTab(name) {
   tabs.forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === name)));
   ['actions', 'specs', 'roadmap', 'epic', 'backlog', 'suites'].forEach((id) => { $(id).hidden = id !== name; });
   try { localStorage.setItem('tracker-tab', name); } catch {}
+  document.body.classList.toggle('wide', name === 'roadmap');
   renderDiagrams();
 }
 tabs.forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
@@ -1227,15 +1441,42 @@ function runTip(t) {
   return (r.time ? ' Last run: ' + (r.measured ? r.time + ' (#' + r.lastRun + ')' : 'none recorded, its file says ' + r.time) + '.' : '') +
     (r.risk ? ' Risk: ' + r.risk + (r.why ? ', ' + r.why : '') + '.' : '');
 }
-function chipsOf(ts, hideDone, row) {
+const dur = (min) => min < 60 ? min + 'm' : Math.floor(min / 60) + 'h' + (min % 60 ? (min % 60) + 'm' : '');
+// What the loop left on a ticket, on its line: a call it made for you, a
+// design finding it landed without re-checking, and its agents' time when
+// that passed an hour and a half (from the loop's log, on its machine).
+function noteTags(t) {
+  const h = (t.decided.length ? '<span class="run-tag decided">decided' + (t.decided.length > 1 ? ' ×' + t.decided.length : '') + '</span>' : '') +
+    (t.design === 'unchecked' || t.design === 'open' ? '<span class="run-tag unchecked">design unchecked</span>' : '') +
+    (t.time && t.time.total >= 90 ? '<span class="run-tag">' + dur(t.time.total) + '</span>' : '');
+  return h ? '<span class="run-tags">' + h + '</span>' : '';
+}
+function noteTip(t) {
+  return (t.stuck && t.status === 'you' && DATA.loopsOwn.includes(t.stuck) ? ' This is the loop\\'s own business (' + DATA.stuckKinds[t.stuck] + '): relabel it for the agents unless it really needs you.' : '') +
+    t.decided.map((d) => ' ' + (d.kind === 'assumed' ? 'Assumed' : 'Decided') + ' by the loop' + (d.pct !== null ? ' (' + d.pct + '%)' : '') + ': ' + d.text).join('') +
+    (t.handBacks ? ' Handed to you ' + t.handBacks + ' time' + (t.handBacks > 1 ? 's' : '') + '.' : '') +
+    (t.time ? ' Agent time: ' + dur(t.time.total) + ' over ' + t.time.runs + ' run' + (t.time.runs > 1 ? 's' : '') + ' (' + Object.entries(t.time.steps).map(([k, v]) => k + ' ' + dur(v)).join(', ') + ').' : '');
+}
+function chipHtml(t) {
+  const k = t.status === 'dropped' ? 'done' : t.status;
+  const tip = '#' + t.number + ' ' + t.title + ' (' + DATA.ticketStatus[t.status] + (t.openBlockers.length ? '; waits on #' + t.openBlockers.join(', #') : '') + (t.designHold ? '; waits for its epic to be designed' : '') + (t.holding ? '; ' + t.holding : '') + ')' + (t.needs ? ' Needs you: ' + t.needs : '');
+  const mine = k === 'you' || k === 'review' ? '<span class="you-tag">' + (k === 'review' ? 'Review' : 'Stuck' + (t.stuck ? ' · ' + DATA.stuckKinds[t.stuck] : '')) + '</span>' : '';
+  const tags = runTags(t) + noteTags(t);
+  return '<a class="chip ' + k + (runTags(t) ? ' has-run' : '') + (tags ? ' has-tags' : '') + '" style="--k:var(--' + k + ');--ks:var(--' + k + '-soft)" href="' + t.url + '" target="_blank" title="' + esc(tip + runTip(t) + noteTip(t)) + '">' + mine + '<span class="cn">#' + t.number + '</span><span class="ct">' + esc(t.title) + '</span>' + tags + '</a>';
+}
+// fold (an epic's number): its done tickets go under one "N done" line,
+// newest first, so an epic near its end shows the three tickets left and not
+// the fifty behind them.
+const openFolds = new Set();
+function chipsOf(ts, hideDone, row, fold) {
   const shown = ts.filter((t) => !(hideDone && isDone(t)))
     .sort((a, b) => LANE_ORDER.indexOf(a.status) - LANE_ORDER.indexOf(b.status) || a.number - b.number);
-  return shown.length ? '<div class="chips' + (row ? ' row' : '') + '">' + shown.map((t) => {
-    const k = t.status === 'dropped' ? 'done' : t.status;
-    const tip = '#' + t.number + ' ' + t.title + ' (' + DATA.ticketStatus[t.status] + (t.openBlockers.length ? '; waits on #' + t.openBlockers.join(', #') : '') + (t.designHold ? '; waits for its epic to be designed' : '') + (t.holding ? '; ' + t.holding : '') + ')' + (t.needs ? ' Needs you: ' + t.needs : '');
-    const mine = k === 'you' || k === 'review' ? '<span class="you-tag">' + (k === 'review' ? 'Review' : 'Stuck') + '</span>' : '';
-    return '<a class="chip ' + k + (runTags(t) ? ' has-run' : '') + '" style="--k:var(--' + k + ');--ks:var(--' + k + '-soft)" href="' + t.url + '" target="_blank" title="' + esc(tip + runTip(t)) + '">' + mine + '<span class="cn">#' + t.number + '</span><span class="ct">' + esc(t.title) + '</span>' + runTags(t) + '</a>';
-  }).join('') + '</div>' : '';
+  if (!shown.length) return '';
+  if (!fold) return '<div class="chips' + (row ? ' row' : '') + '">' + shown.map(chipHtml).join('') + '</div>';
+  const left = shown.filter((t) => !isDone(t));
+  const done = shown.filter(isDone).sort((a, b) => (b.closedAt ?? '').localeCompare(a.closedAt ?? ''));
+  return (left.length ? '<div class="chips">' + left.map(chipHtml).join('') + '</div>' : '') +
+    (done.length ? '<details class="done-fold" data-fold="' + fold + '"' + (openFolds.has(fold) ? ' open' : '') + '><summary>' + done.length + ' done</summary><div class="chips">' + done.map(chipHtml).join('') + '</div></details>' : '');
 }
 // Grouped by what they are, in a strip above the roadmap (the parked ones in
 // the Backlog view): bugs and small changes each ship as their own PR to main.
@@ -1259,7 +1500,7 @@ function outsideStrip(hideDone) {
     const mine = open.filter((t) => t.status === 'you' || t.status === 'review').length;
     const closed = g.length - open.length;
     const c = key === 'backlog' ? 'backlog' : key === 'triage' ? 'triage' : mine ? 'you' : open.some((t) => t.status === 'working') ? 'working' : open.length ? 'queued' : 'done';
-    return '<details class="strip" data-key="' + key + '"' + (stripOpen.has(key) || mine ? ' open' : '') + ' style="--c:var(--' + c + ')"><summary><b>' + name + '</b><span class="meta">' + open.length + ' open' +
+    return '<details class="strip" data-key="' + key + '"' + (stripOpen.has(key) ? ' open' : '') + ' style="--c:var(--' + c + ')"><summary><b>' + name + '</b><span class="meta">' + open.length + ' open' +
       (mine ? ' · <b class="needs">' + mine + ' need you</b>' : '') + (closed ? ' · ' + closed + ' closed in the last ' + RECENT_DAYS + ' days' : '') + '</span><span class="meta what">' + what + '</span></summary>' +
       chipsOf(g, hideDone, true) + '</details>';
   }).join('');
@@ -1271,6 +1512,7 @@ const unblocks = (e) => DATA.epics.filter((x) => x.status !== 'done' && x.blocke
 // Above the roadmap: what the loop is on, what it takes next, and what it
 // can't start with what holds it. When nothing is building or ready, the
 // blocked list is the whole answer to "why is it sleeping".
+let blockedOpen = null; // null: open only when the loop has nothing to start
 function loopPanel() {
   const L = DATA.loop;
   if (!L) return '';
@@ -1306,10 +1548,56 @@ function loopPanel() {
     return '<div class="stop' + (mine ? ' mine' : '') + '">' + ref(b.number) + ' <b>' + esc(DATA.titles[b.number] ?? '') + '</b> <span class="why">' + md(why) + '</span>' +
       '<details' + (b.holds.length <= 8 ? ' open' : '') + '><summary>holds ' + b.holds.length + '</summary>' + chips(b.holds) + '</details></div>';
   }).join('');
-  const blocked = held ? '<div class="group"><span class="label">' + (idle ? 'Nothing it can start. Blocked' : 'Blocked') + ' <span class="n">' + held + '</span></span> <span class="note">by ' + L.blocked.length + ' thing' + (L.blocked.length > 1 ? 's' : '') + ', most held first</span>' + stops + '</div>' : '';
+  // Folded while the loop has work: the list is the answer to "why is it
+  // asleep", and in the way of the roadmap when it isn't.
+  const blocked = held ? '<details class="group" id="loop-blocked"' + (blockedOpen ?? idle ? ' open' : '') + '><summary><span class="label">' + (idle ? 'Nothing it can start. Blocked' : 'Blocked') + ' <span class="n">' + held + '</span></span> <span class="note">by ' + L.blocked.length + ' thing' + (L.blocked.length > 1 ? 's' : '') + ', most held first</span></summary>' + stops + '</details>' : '';
   const later = L.later.length ? '<details class="group"><summary><span class="label">Later, after work already on its way <span class="n">' + L.later.length + '</span></span></summary>' + chips(L.later) + '</details>' : '';
+  // The last day: what landed and what the loop decided (from GitHub), and on
+  // the loop's machine its agents' hours, its retries and its slowest run.
+  const D = L.lastDay, G = D.log;
+  const day = '<div class="group note">Last 24 h: <b>' + D.landed + '</b> landed' + (D.decided ? ' · ' + D.decided + ' decided for you' : '') +
+    (G ? ' · ' + dur(G.minutes) + ' of agent runs (' + G.runs + ')' +
+      (G.retries ? ' · <span class="' + (G.retries > 3 ? 'note warn' : '') + '">' + G.retries + ' retr' + (G.retries > 1 ? 'ies' : 'y') + (G.sandbox ? ', ' + G.sandbox + ' on a broken sandbox' : '') + '</span>' : '') +
+      (G.slowest ? ' · slowest ' + ref(G.slowest.number) + ' ' + esc(G.slowest.what) + ', ' + dur(G.slowest.minutes) : '') : '') + '</div>';
   return '<div class="loop-panel' + (idle ? ' idle' : '') + '"><div class="state">' + head + '</div>' +
-    group('Working on', working) + checking + group('Next in the queue', L.next) + unstarted + backoff + blocked + later + '</div>';
+    group('Working on', working) + checking + group('Next in the queue', L.next) + unstarted + backoff + blocked + later + day + '</div>';
+}
+// First on the roadmap: what waits on you now, most held up first. A planned
+// step of yours is counted, not listed: nothing has stopped on it.
+function youBar() {
+  const all = DATA.hitl.filter((h) => h.canStart && h.kind !== 'version' && h.kind !== 'suite');
+  const steps = all.filter((h) => h.kind === 'task' && !h.stuck).length;
+  const items = all.filter((h) => h.kind !== 'task' || h.stuck).sort((a, b) => b.holdsUp - a.holdsUp || a.number - b.number);
+  const stepNote = steps ? ' <span class="meta">' + steps + ' planned step' + (steps > 1 ? 's' : '') + ' of yours besides (Action items)</span>' : '';
+  if (!items.length) return '<div class="you-bar clear"><b>Nothing is stuck on you.</b>' + stepNote + '</div>';
+  const row = (h) => {
+    const t = ticketByNum[h.number];
+    const kind = h.kind === 'task' && t && t.stuck ? DATA.stuckKinds[t.stuck] : KIND[h.kind];
+    const own = h.kind === 'task' && t && DATA.loopsOwn.includes(t.stuck);
+    return '<div class="row"><span class="kind' + (own ? ' own' : h.kind === 'design' ? ' design' : '') + '"' + (own ? ' title="The loop\\'s own business: relabel it for the agents unless it really needs you."' : '') + '>' + esc(kind) + '</span>' +
+      '<a href="' + h.url + '" target="_blank">#' + h.number + '</a> <b>' + esc(h.title) + '</b>' +
+      '<span class="needs">' + (h.needs ? md(h.needs) : h.kind === 'merge' ? md(h.items[0].text) : '') + '</span>' +
+      (h.holdsUp ? '<span class="holds">holds up ' + h.holdsUp + '</span>' : '') + '</div>';
+  };
+  const TOP = 6;
+  return '<div class="you-bar"><b>Waiting on you: ' + items.length + '</b>' + stepNote + items.slice(0, TOP).map(row).join('') +
+    (items.length > TOP ? '<details><summary>' + (items.length - TOP) + ' more</summary>' + items.slice(TOP).map(row).join('') + '</details>' : '') + '</div>';
+}
+// The calls the loop made in your place, newest first: read them here rather
+// than issue by issue. The ones made since you last opened the list are bold.
+const SEEN_KEY = 'tracker-decided-seen:' + DATA.repo;
+let decidedOpen = false;
+function decidedStrip() {
+  const ds = DATA.decisions;
+  if (!ds.length) return '';
+  let seen = '';
+  try { seen = localStorage.getItem(SEEN_KEY) ?? ''; } catch {}
+  const fresh = ds.filter((d) => d.at > seen).length;
+  const when = (iso) => new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return '<details class="strip" id="decided"' + (decidedOpen ? ' open' : '') + ' style="--c:var(--queued)"><summary><b>Decided for you</b><span class="meta">' + ds.length + ' in the last ' + DATA.decidedDays + ' days' +
+    (fresh ? ' · <b class="needs">' + fresh + ' new</b>' : '') + '</span><span class="meta what">Calls the loop made instead of asking. Comment on the issue to overrule one.</span></summary>' +
+    ds.map((d) => '<div class="dec' + (d.at > seen ? ' new' : '') + '"><span class="pct">' + (d.pct !== null ? d.pct + '%' : d.kind) + '</span><span class="what">' + md(d.text) + '</span><span class="when">' + when(d.at) + '</span>' +
+      '<span class="on">' + refTitle(d.number) + (d.epic && d.epic !== d.number ? ' · ' + esc(epicName(d.epic)) : '') + (d.kind === 'assumed' ? ' · assumed, below the threshold' : '') + '</span></div>').join('') + '</details>';
 }
 function banner() {
   const lines = [];
@@ -1329,15 +1617,31 @@ function stubCard(b, later) {
 }
 function renderRoadmap() {
   const withTickets = $('rm-tickets').checked, hideDone = $('rm-hide-done').checked;
+  $('rm-you').innerHTML = youBar();
   $('rm-loop').innerHTML = loopPanel();
+  $('loop-blocked')?.addEventListener('toggle', (ev) => { blockedOpen = ev.target.open; drawRoadmapLines(); });
   $('rm-banner').innerHTML = banner();
+  $('rm-decided').innerHTML = decidedStrip();
+  $('decided')?.addEventListener('toggle', (ev) => {
+    decidedOpen = ev.target.open;
+    // Opening the list is reading it: the next build shows none of these as new.
+    if (decidedOpen && DATA.decisions.length) try { localStorage.setItem(SEEN_KEY, DATA.decisions[0].at); } catch {}
+    drawRoadmapLines();
+  });
   $('rm-outside').innerHTML = outsideStrip(hideDone);
   $('rm-outside').querySelectorAll('details.strip').forEach((d) => d.addEventListener('toggle', () => { if (d.open) stripOpen.add(d.dataset.key); else stripOpen.delete(d.dataset.key); drawRoadmapLines(); }));
-  const shown = DATA.epics.filter((e) => inView(e, view));
+  // Done epics leave the columns unless asked for: "Now" is then what is being
+  // built now, not what was built first, and nothing has to be scrolled past.
+  const showDone = $('rm-done-epics').checked;
+  const inThisView = DATA.epics.filter((e) => inView(e, view));
+  const doneHere = inThisView.filter((e) => e.status === 'done');
+  const shown = showDone ? inThisView : inThisView.filter((e) => e.status !== 'done');
+  $('rm-done').innerHTML = doneHere.length && !showDone
+    ? '<details class="rm-done-line"><summary><b>✓ ' + doneHere.length + ' epic' + (doneHere.length > 1 ? 's' : '') + ' done</b>, out of the columns</summary>' + doneHere.map((e) => ref(e.number) + ' ' + esc(e.title)).join(' · ') + '</details>' : '';
   const set = new Set(shown.map((e) => e.number));
   // Blockers outside the view become stubs in a first column; levels count from there.
   const stubs = new Map();
-  for (const e of shown) for (const b of e.blockedBy) if (!set.has(b) && epicByNum[b]) stubs.set(b, epicByNum[b]);
+  for (const e of shown) for (const b of e.blockedBy) if (!set.has(b) && epicByNum[b] && (showDone || epicByNum[b].status !== 'done')) stubs.set(b, epicByNum[b]);
   const base = stubs.size ? 1 : 0;
   const lvl = {};
   const levelOf = (e) => {
@@ -1351,6 +1655,10 @@ function renderRoadmap() {
   for (const e of shown) (cols[levelOf(e)] ??= []).push(e);
   for (let i = 0; i < cols.length; i++) cols[i] ??= [];
   // Fewer crossings: within a column, order epics by where their blockers sit in the column before.
+  // The first column of real epics reads top down by who acts: yours, then
+  // what agents are building, then what they plan.
+  const turn = (e) => epicColor(e) === 'you' || e.counts.you + e.counts.review > 0 ? 0 : e.status === 'building' ? 1 : e.status === 'planning' ? 2 : 3;
+  if (cols[base]) cols[base].sort((a, b) => turn(a) - turn(b) || a.number - b.number);
   const pos = new Map();
   for (let i = 0; i < cols.length; i++) {
     if (i > base) cols[i].sort((a, b) => bary(a) - bary(b) || a.number - b.number);
@@ -1362,7 +1670,7 @@ function renderRoadmap() {
     if (i === 0 && stubs.size) return stubCard(e, shown.some((x) => x.blockedBy.includes(e.number) && laterVersion(x, e)));
     const c = epicColor(e);
     const pct = e.total ? Math.round((e.done / e.total) * 100) : 0;
-    const chips = withTickets ? chipsOf(DATA.tickets.filter((t) => t.epic === e.number), hideDone) : '';
+    const chips = withTickets ? chipsOf(DATA.tickets.filter((t) => t.epic === e.number), hideDone, false, e.status === 'done' ? 0 : e.number) : '';
     const vPill = view === 'backlog' || view === 'none' ? versionPill(e) : '';
     // A done epic folds to one line; open it to see its tickets.
     if (e.status === 'done')
@@ -1375,7 +1683,8 @@ function renderRoadmap() {
     return '<div class="ep' + (c === 'design' ? ' designing' : '') + (needsYou ? ' needs-you' : '') + (c === 'you' ? ' yours' : '') + '" id="ep-' + e.number + '" style="--c:var(--' + c + ');--cs:var(--' + c + '-soft)">' +
       '<div class="ep-title"><a class="n" href="' + e.url + '" target="_blank">#' + e.number + '</a><span>' + esc(e.title) + areaPill(e) + manualPill(e) + vPill + '</span></div>' +
       '<span class="ep-status">' + esc(epicStatusText(e)) + '</span>' +
-      (e.total ? '<div class="ep-meta">' + e.done + ' of ' + e.total + ' tickets done' + (e.counts.you + e.counts.review ? ' · ' + (e.counts.you + e.counts.review) + ' stuck on you' : '') + (e.counts.step ? ' · ' + e.counts.step + ' of your steps' : '') + '</div><div class="bar"><i style="width:' + pct + '%"></i></div>' : '') +
+      (e.total ? '<div class="ep-meta">' + e.done + ' of ' + e.total + ' tickets done</div><div class="bar"><i style="width:' + pct + '%"></i></div>' + epicCounts(e) : '') +
+      epicHow(e) +
       (after.length ? '<div class="ep-meta">after ' + after.join(', ') + '</div>' : '') +
       (unblocks(e).length ? '<div class="ep-meta">then ' + unblocks(e).map(ref).join(', ') + '</div>' : '') +
       (e.total ? chips : '<div class="unplanned">Not planned yet: no tickets.</div>') + '</div>';
@@ -1385,6 +1694,11 @@ function renderRoadmap() {
     el.addEventListener('mouseenter', () => focusEpic(n));
     el.addEventListener('mouseleave', () => focusEpic(null));
   });
+  $('rm').querySelectorAll('details.done-fold').forEach((d) => d.addEventListener('toggle', () => {
+    const n = Number(d.dataset.fold);
+    if (d.open) openFolds.add(n); else openFolds.delete(n);
+    drawRoadmapLines();
+  }));
   $('rm').querySelectorAll('details.done-ep').forEach((d) => d.addEventListener('toggle', () => {
     const n = Number(d.id.slice(3));
     if (d.open) openDone.add(n); else openDone.delete(n);
@@ -1393,6 +1707,29 @@ function renderRoadmap() {
   drawRoadmapLines();
 }
 const openDone = new Set();
+// What is left in an epic, by who acts, in the tickets' own colours.
+function epicCounts(e) {
+  const c = e.counts;
+  const parts = [['you', c.you + c.review, 'stuck on you'], ['step', c.step, 'your step' + (c.step > 1 ? 's' : '')], ['working', c.working, 'building'], ['queued', c.queued, 'queued'], ['blocked', c.blocked, 'blocked'], ['triage', c.triage, 'to triage']]
+    .filter(([, n]) => n).map(([k, n, name]) => '<span class="' + k + '" style="--k:var(--' + k + ');--ks:var(--' + k + '-soft)">' + n + ' ' + name + '</span>');
+  return parts.length ? '<div class="ep-counts">' + parts.join('') + '</div>' : '';
+}
+// How the build is going: the epic's PR and its checks, the calls the loop
+// made for you, what it handed back, the bugs its verify step filed, design
+// findings landed unchecked, and the agents' hours.
+function epicHow(e) {
+  const st = e.stats, bits = [];
+  if (e.pr) {
+    const ci = e.pr.ci === 'SUCCESS' ? ['ok', 'CI ✓'] : e.pr.ci === 'FAILURE' || e.pr.ci === 'ERROR' ? ['bad', 'CI ✗'] : e.pr.ci ? ['wait', 'CI …'] : null;
+    bits.push('<span><a href="' + e.pr.url + '" target="_blank">PR #' + e.pr.number + '</a>' + (ci ? ' <span class="ci ' + ci[0] + '">' + ci[1] + '</span>' : '') + '</span>');
+  }
+  if (st.decided) bits.push('<span title="Calls the loop made instead of asking you; they are listed under Decided for you">' + st.decided + ' decided for you</span>');
+  if (st.handedBack) bits.push('<span title="Tickets an agent handed to you at least once">' + st.handedBack + ' handed back</span>');
+  if (st.verifyBugs) bits.push('<span' + (st.verifyBugs >= 8 ? ' class="flag"' : '') + ' title="Bugs filed by verify-epic on the finished epic">' + st.verifyBugs + ' bug' + (st.verifyBugs > 1 ? 's' : '') + ' from verify</span>');
+  if (st.unchecked) bits.push('<span class="flag" title="Tickets that landed with a must-fix design finding not re-checked; verify-epic checks them">' + st.unchecked + ' design unchecked</span>');
+  if (st.minutes >= 60) bits.push('<span title="Agent runs on this epic, from the loop\\'s log">' + dur(st.minutes) + ' agent time</span>');
+  return bits.length ? '<div class="ep-how">' + bits.join('') + '</div>' : '';
+}
 // Every link runs left to right, one column gap at a time. A link to the next
 // column is a curve across the gap. A link that skips columns is a bus: down a
 // lane in the gap, along a dots row under each skipped column (a dot marks it
@@ -1501,9 +1838,11 @@ const keyBox = (title, rows, how) => '<div class="key"><div class="key-title">' 
 function legend(id, boxes) { $(id).innerHTML = '<div class="keys">' + boxes.join('') + '</div>'; }
 legend('roadmap-legend', [
   keyBox('Epics', EPIC_KEY, 'One version at a time (the picker; Backlog and No version are entries of their own). Columns run left to right in build order. An arrow goes from an epic to the epics waiting on it: solid while it holds them back, dashed once it is done; a link that skips columns runs under the cards, with a dot where it passes a column. A dashed stub in the first column is a blocker from another version: amber when that version is later than this one, which you should fix. Hover an epic to see only its links; each card also says <i>after</i> and <i>then</i> in words. <span class="pill manual">manual</span>: planned and built by you, outside the loop. <span class="pill area">mobile</span>: the area of the epic; <code>npm run agents -- --area=mobile</code> runs a loop on that area alone, so loops on other machines can take the other areas.'),
-  keyBox('Tickets', TICKET_KEY, 'Inside each epic, and in the strip above the roadmap for the tickets in no epic: bugs, small changes, to scope, waiting on the reporter, not sorted (the parked ones under Backlog). Click a ticket to open it on GitHub.'),
+  keyBox('Tickets', TICKET_KEY, 'Inside each epic, and in the strip above the roadmap for the tickets in no epic: bugs, small changes, to scope, waiting on the reporter, not sorted (the parked ones under Backlog). Click a ticket to open it on GitHub. A stuck ticket says why after <b>Stuck</b>: <i>money</i>, <i>access</i>, <i>your call</i>, a <i>verify call</i>, a <i>suite</i> or <i>your step</i> (planned as yours, and work now waits on it) need you; <i>sandbox</i>, <i>design</i> and <i>conflict</i> are the loop\\'s own business and can usually go back to the agents. <b>decided</b> marks a call the loop made in your place (hover to read it; they are all under Decided for you). <b>design unchecked</b> marks a ticket that landed with a design finding fixed but not re-checked. A time such as <b>2h10m</b> is the agents\\' time on the ticket once it passes an hour and a half, where the page is built on the loop\\'s machine.'),
 ]);
-['rm-tickets', 'rm-hide-done'].forEach((id) => {
+try { $('rm-key').open = localStorage.getItem('tracker-key') === '1'; } catch {}
+$('rm-key').addEventListener('toggle', () => { try { localStorage.setItem('tracker-key', $('rm-key').open ? '1' : '0'); } catch {} drawRoadmapLines(); });
+['rm-tickets', 'rm-hide-done', 'rm-done-epics'].forEach((id) => {
   try { const v = localStorage.getItem('tracker-' + id); if (v !== null) $(id).checked = v === '1'; } catch {}
   $(id).addEventListener('change', () => { try { localStorage.setItem('tracker-' + id, $(id).checked ? '1' : '0'); } catch {} renderDiagrams(); });
 });
@@ -1574,6 +1913,10 @@ showTab(startTab);
 </body>
 </html>
 `;
+
+// The page's script is text inside this file's template, so nothing parses it
+// until a browser does: compile it here, and a broken page is never written.
+new Script(html.slice(html.lastIndexOf("<script>") + 8, html.lastIndexOf("</script>")), { filename: "tracker page script" });
 
 return { html, count: issues.length };
 }
