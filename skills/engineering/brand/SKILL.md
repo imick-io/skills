@@ -29,7 +29,7 @@ Run it once per product, right after `/scope-decomposer`. With a `DESIGN.md` alr
 
 4. **Iterate live.** Screenshot each look to check your work before showing it. The user picks one or mixes them ("the type from B on A's colours"); rebuild until they say the look is agreed. That call is theirs alone.
 
-5. **Agree the shell.** In the agreed look, build what sits around every screen, so no epic invents its own: the navigation, with where account and settings live, then one page of each kind the product has (a list, a detail, a form), named with the product's own nouns from the initiative. Show it at the phone viewport too. Rebuild until the user says the shell is agreed. A product with a single screen skips this step.
+5. **Agree the shell.** Build your recommendation; don't interview for it. A call you are 80% sure of or more (a form's maximum width, where account and settings live, breadcrumbs or not) is built and listed under the screenshot as `Decided: <the call>`, for the user to overrule in a line. In the agreed look, build what sits around every screen, so no epic invents its own: the navigation, with where account and settings live, then one page of each kind the product has (a list, a detail, a form), named with the product's own nouns from the initiative. Show it at the phone viewport too. Rebuild until the user says the shell is agreed. A product with a single screen skips this step.
 
 6. **Write `DESIGN.md`** at the repo root, in the shape [DESIGN-FORMAT.md](DESIGN-FORMAT.md) gives. Check every text and background pair for WCAG AA contrast in each theme and fix the tokens before writing them down.
 

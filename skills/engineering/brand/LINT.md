@@ -26,4 +26,6 @@ For ESLint (flat config) and JSX, adapt the globs and the list to the components
 
 On another stack, write the same three rules in its linter: for React Native, `no-restricted-imports` on `Text`, `Pressable` and `TextInput` from `react-native` outside the shared components; for CSS, Stylelint's `color-no-hex` and `declaration-property-value-disallowed-list`.
 
-On a codebase that already has screens, turn the guard on for the folders that pass and cut one ticket per folder that doesn't; the epic is done when it covers every page.
+On a codebase that already has screens, the guard is on everywhere from the epic's first ticket, and that ticket puts the linter's file-level disable comment for the guard's rules at the top of every file that fails (`/* eslint-disable no-restricted-syntax -- design guard: pending */`, Biome's `// biome-ignore-all`), with the marker `design guard: pending`. Then one ticket per folder brings its files up to the guard and deletes their comment; the epic is done when `grep -r "design guard: pending"` finds nothing.
+
+Keep the guard's scope out of any list the tickets would each edit. A config entry per folder (an `includes` or `ignores` list that every ticket appends to or trims) makes every pair of tickets conflict on that one file: on one such epic, 14 of 15 merge conflicts were that list.

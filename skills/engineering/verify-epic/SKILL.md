@@ -23,7 +23,7 @@ Read the tracker doc, `docs/agents/triage-labels.md`, `docs/agents/preview.md` a
    - the spec and the UI spec (issues in the milestone with the spec template),
    - the agreed screenshots: the epic's Design section links them on the `design/NN-<slug>` branch,
    - `DESIGN.md`, the product's look, when the project has one,
-   - the epic issue's comments that end with `<!-- design-elsewhere -->`: findings the tickets' design critics saw outside their own ticket, left for this step,
+   - the epic issue's comments that end with `<!-- design-elsewhere -->`: findings the tickets' design critics left for this step, seen outside their own ticket or fixed but not re-checked when the ticket landed,
    - the API contracts in the spec's Implementation Decisions.
 
    Mark the PR's head commit pending: `gh api repos/{owner}/{repo}/statuses/<sha> -f state=pending -f context=verify-epic -f description="Verifying"`.
@@ -45,7 +45,12 @@ Read the tracker doc, `docs/agents/triage-labels.md`, `docs/agents/preview.md` a
       This is the one place the whole epic is judged at once. Each ticket's design review looked only at that ticket's own screens and fixes, so look at **every** screen the epic changed, in each theme and at phone width: what only shows once the tickets are together (two pages that disagree, a shared component that fits one page and breaks another) is found here.
    6. **The findings left for this step** (the `design-elsewhere` comments): check each one on this build. One that still shows is a **fail** when it was a `must`, and goes in the report as a note when it was a `should`. One that a later ticket fixed is a **pass**; say so in one line, not one per finding.
 
-   A verdict is **pass**, **fail** (the behaviour is clearly wrong or missing, and you can show it), or **unsure** (you can't tell: a visual difference that might be intended, an ambiguous criterion, a missing test account).
+   A verdict is **pass**, **fail** (the behaviour is clearly wrong or missing, and you can show it), or **unsure**: only a person can tell. Settle what you can before calling it unsure, and say in the report's row how you settled it:
+   - **a missing test account or seed state**: create it through the project's seed or fixture files or through the app itself, then check;
+   - **an ambiguous criterion**: read the spec, the map's Decisions and the epic's Brief, take the reading they support, and judge on that;
+   - **a visual difference that might be intended**: it passes when it follows `DESIGN.md` and the ticket that built it, and fails when it breaks either.
+
+   What is left for **unsure** is a call that would contradict the Brief or an ADR, and what needs access you don't have (a real device, a paid account, production data).
 
 4. **File the gaps**, after checking open issues in the milestone so nothing is filed twice:
    - each **fail** becomes its own ticket: title the broken behaviour, labels `bug` + `ready-for-agent-debugging`, the epic's milestone and area, the evidence (steps, starting URL, what happened vs what the criterion says), and "Found by verify-epic on #<pr>". Unassigned, so the loop claims it.

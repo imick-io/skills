@@ -30,6 +30,7 @@ Build the mockup **at the feature's real route**, in the app's own stack. It is 
 
 - **Mock data** lives only in a `mocks/` folder next to the feature, typed in the shape the real API will have, each file headed `// MOCK: replaced by the real API before the epic merges`. Nothing else in the feature invents data.
 - **Design system first.** Compose from `DESIGN.md` and the project's components and tokens. You are free to go beyond them when the product calls for it; every time you do, flag it to the user as `New: <what>, not in the design system` so it is approved consciously, and add it to the Design section's **New** list.
+- **Show, don't ask.** A call you would recommend (which of two layouts, a label, a default, where a control sits) goes into the mockup, named in one line when you show the screen: the user reacts to what they see, and a wrong guess costs one edit. Ask only what changes what the feature does: a rule, a price, a limit, who may do it.
 - **Open questions get variants.** When the user can't yet say what they want ("calendar grid or list?"), call the Skill tool with "prototype" to build variants, let the user pick, then build the pick into the mockup.
 
 Iterate with the user live: run the dev server, open the route in the browser, and screenshot after each change to check your work before showing it. The user reacts, you edit, the page reloads. Keep going until the user says the design is agreed; that call is theirs alone.
