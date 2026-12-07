@@ -1,0 +1,15 @@
+---
+"imick-skills": minor
+---
+
+**The tracker's roadmap is rebuilt around what you look at, and the page builds in seconds.** The roadmap now answers three more questions without leaving it: what is stuck on you and why, what the loop decided in your place, and how each epic's build is going.
+
+- **Waiting on you, first.** A bar at the top of the roadmap lists what is stuck on you, most held up first, each with its reason: `money`, `access`, `your call`, `verify call`, `suite`, `your step`. Three reasons are the loop's own business (`sandbox`, `design`, `conflict`) and are marked in amber: such a ticket can usually go back to the agents. The same reason shows on the ticket's line, after "Stuck".
+- **Decided for you.** Every call the loop made instead of asking (`**Decided by the loop**`, `**Assumed by the loop**`) in the last 14 days, in one list, newest first, with its confidence, the ticket and the epic. The ones made since you last opened the list are bold. A ticket with such a call carries a `decided` tag, and hovering it shows the call.
+- **Only what is still open.** Done epics leave the columns (one folded line; "Show done epics" brings them back), so the first column is what is being built now, with the epics that need you at its top. An open epic's done tickets fold under one "N done" line. The key and the list of what blocks the queue are folded until you open them. The roadmap uses the window's width. On one project the five open epics now fit side by side in one screen; before, they were spread down about 4,300 pixels of page, behind thirteen done epics and a sideways scroll.
+- **How each epic is going.** Each epic shows what is left by who acts (stuck on you, building, queued, blocked), its PR and whether CI is green, the calls decided for you, tickets handed back, bugs its verify step filed, and design findings that landed unchecked.
+- **Time, on the loop's machine.** With the loop's new log (`.sandcastle/logs/loop.log`), a ticket shows its agents' time once it passes an hour and a half (hover for build, design, fix and review apart), an epic its total, and the Loop panel the last 24 hours: tickets landed, agent hours, retries, how many were a broken sandbox, and the slowest run. The hosted page shows the parts that come from GitHub.
+- **Builds in seconds.** A build after the first reads the open issues and the closed ones updated since, side by side, and keeps the rest in `.git/tracker-cache.json`: 28 s to 4 s on a repo of 760 issues, 68 s to 6.5 s on one of 2,000. The loop rebuilds the page around every pass, so this was a minute of each pass. `node tracker/build.mjs --full` reads everything again.
+- A page whose script doesn't parse is no longer written: the build fails instead of leaving a blank tracker.
+
+**Existing setups.** `/update-imick-skills` copies the tracker's `build.mjs`. A hosted tracker needs `vercel deploy --prod` from `tracker/` once more; for the CI mark on an epic's PR, give its `GITHUB_TOKEN` **Commit statuses: read** (without it the mark is left out). Times and the last-24-hours figures need the loop from the previous release.
