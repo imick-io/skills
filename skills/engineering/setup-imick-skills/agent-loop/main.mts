@@ -7,6 +7,9 @@
 //   npm run agents -- --dry-run       what the next pass would do, changing
 //                                     nothing; safe beside a running loop
 //                                     (--json for scripts: /why-sleeping)
+//   npm run agents -- --ci            try the AGENTS_CI command once, in a
+//                                     sandbox on main, changing nothing
+//                                     (--ci="<command>" for one not set yet)
 //   npm run agents -- --epic=1,2      only these epics: their planning,
 //                                     tickets, conflicts with main and PR;
 //                                     exits once every one is closed
@@ -2151,13 +2154,9 @@ async function verifyEpic(e: { number: number; title: string; body: string; labe
 // The whole output is kept in .sandcastle/logs; its last lines go on the bug
 // a red run files. A sandbox that can't run it at all is not a red run: the
 // status stays pending, goes stale, and the next pass tries again.
-const ciRetried = new Set<string>(); // heads whose red run got its second chance
-const ciRedTitle = (epic: number, pr: { number: number; headRefOid: string }) => `CI is red on epic #${epic}'s PR #${pr.number} at ${pr.headRefOid.slice(0, 7)}`;
-async function localCi(e: { number: number; labels: { name: string }[] }, pr: { number: number; headRefOid: string }, branch: string, milestone: string) {
-  const sha = pr.headRefOid, short = sha.slice(0, 7);
-  const ciBranch = `agent/ci-${e.number}`;
-  const post = (state: string, description: string) =>
-    gh("api", `repos/${repo}/statuses/${sha}`, "-f", `state=${state}`, "-f", `context=${CI_CONTEXT}`, "-f", `description=${description.slice(0, 140)}`);
+// The command in a fresh sandbox on one commit, as an agent's sandbox is set
+// up (install, .sandcastle/sandbox-setup.sh, sandbox-env sourced).
+async function runCi(command: string, sha: string, ciBranch: string) {
   freeBranch(ciBranch);
   git(undefined, "branch", "-f", ciBranch, sha);
   const started = Date.now();
@@ -2165,7 +2164,7 @@ async function localCi(e: { number: number; labels: { name: string }[] }, pr: { 
   try {
     const box = await sandcastle.createSandbox({ branch: ciBranch, sandbox: container(ciBranch), hooks });
     try {
-      out = await box.exec(`if [ -f .sandcastle/sandbox-env ]; then . .sandcastle/sandbox-env; fi; timeout ${CI_MAX_MINUTES * 60} sh -c '${CI!.replaceAll("'", `'\\''`)}' 2>&1`);
+      out = await box.exec(`if [ -f .sandcastle/sandbox-env ]; then . .sandcastle/sandbox-env; fi; timeout ${CI_MAX_MINUTES * 60} sh -c '${command.replaceAll("'", `'\\''`)}' 2>&1`);
     } finally {
       await box.close();
     }
@@ -2173,7 +2172,16 @@ async function localCi(e: { number: number; labels: { name: string }[] }, pr: { 
     freeBranch(ciBranch);
     tryGit(undefined, "branch", "-D", ciBranch);
   }
-  const minutes = ((Date.now() - started) / 60_000).toFixed(1);
+  return { out, minutes: ((Date.now() - started) / 60_000).toFixed(1) };
+}
+const ciRetried = new Set<string>(); // heads whose red run got its second chance
+const ciRedTitle = (epic: number, pr: { number: number; headRefOid: string }) => `CI is red on epic #${epic}'s PR #${pr.number} at ${pr.headRefOid.slice(0, 7)}`;
+async function localCi(e: { number: number; labels: { name: string }[] }, pr: { number: number; headRefOid: string }, branch: string, milestone: string) {
+  const sha = pr.headRefOid, short = sha.slice(0, 7);
+  const ciBranch = `agent/ci-${e.number}`;
+  const post = (state: string, description: string) =>
+    gh("api", `repos/${repo}/statuses/${sha}`, "-f", `state=${state}`, "-f", `context=${CI_CONTEXT}`, "-f", `description=${description.slice(0, 140)}`);
+  const { out, minutes } = await runCi(CI!, sha, ciBranch);
   const logPath = `.sandcastle/logs/ci-${e.number}-${short}.log`;
   try { writeFileSync(logPath, out.stdout); } catch { /* the tail below still says it */ }
   if (out.exitCode === 0) {
@@ -3289,6 +3297,33 @@ function epicsToCheck(): DryItem[] {
 if (DRY_RUN) {
   dryRun();
   process.exit(0);
+}
+
+// --ci: try the local CI command once, on main, in a sandbox, and say how it
+// went. It changes nothing (no status, no ticket) and runs beside a live
+// loop: the way to know the command passes in the sandbox before AGENTS_CI
+// is set. `--ci="pnpm ci:local"` tries a command that isn't in .env yet.
+const CI_TRY = process.argv.slice(2).find((a) => a === "--ci" || a.startsWith("--ci="));
+if (CI_TRY) {
+  const command = (CI_TRY.includes("=") ? CI_TRY.slice(CI_TRY.indexOf("=") + 1) : CI ?? "").trim();
+  if (!command) {
+    console.error('[agents] --ci needs a command: set AGENTS_CI in .sandcastle/.env, or pass it: --ci="pnpm ci:local"');
+    process.exit(1);
+  }
+  git(undefined, "fetch", "--quiet", "origin", "main");
+  const sha = git(undefined, "rev-parse", "origin/main");
+  console.log(`[agents] trying \`${command}\` in a sandbox on main at ${sha.slice(0, 7)} (limit ${CI_MAX_MINUTES} min); nothing is changed`);
+  const { out, minutes } = await runCi(command, sha, `agent/ci-try-${process.pid}`);
+  const logPath = ".sandcastle/logs/ci-try.log";
+  try { mkdirSync(".sandcastle/logs", { recursive: true }); writeFileSync(logPath, out.stdout); } catch { /* printed below */ }
+  if (out.exitCode === 0) {
+    console.log(`[agents] green in ${minutes} min. Local CI is ready: put AGENTS_CI=${command} in .sandcastle/.env and restart the loop.`);
+    process.exit(0);
+  }
+  console.log(out.stdout.split("\n").slice(-60).join("\n"));
+  console.log(`[agents] ${out.exitCode === 124 ? `ran past ${CI_MAX_MINUTES} min (AGENTS_CI_MAX_MINUTES)` : `red after ${minutes} min`} (the whole output: ${logPath}). ` +
+    "A failure that also shows on GitHub is the code's; one that doesn't is the sandbox's (a service .sandcastle/sandbox-setup.sh doesn't start, a tool missing from the Dockerfile, a variable not in sandbox-env): fix that before turning local CI on.");
+  process.exit(1);
 }
 
 const LOCK = ".sandcastle/loop.pid";
