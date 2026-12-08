@@ -245,12 +245,13 @@ function epicStep(e) {
   const pr = branch && prs.find((p) => p.headRefName === branch);
   if (pr) {
     const checks = (pr.statusCheckRollup ?? []).map((c) => `${c.context ?? c.name}:${c.conclusion ?? c.state}`);
-    if (checks.some((c) => /FAIL|ERROR/i.test(c)))
+    // epic-gate and verify-epic are the loop's own: red there means "not verified yet", not a failing job.
+    if (checks.some((c) => /FAIL|ERROR/i.test(c) && !/^(epic-gate|verify-epic):/.test(c)))
       return agent(`fix the failing checks on epic PR #${pr.number} (${t(e)})`, `/debug-and-fix\` on \`${branch}\` (${prLink(pr.number)})`);
     if (checks.some((c) => /^verify-epic:SUCCESS/i.test(c)))
       return unblocks(e) ? agent(`merge verified epic PR #${pr.number} (${t(e)})`, prLink(pr.number), undefined, true)
         : you(`merge epic PR #${pr.number} (${t(e)}): verified and green`, prLink(pr.number));
-    if (checks.some((c) => /^verify-epic:PENDING/i.test(c))) return { progress: `epic PR #${pr.number} is being verified` };
+    if (running && checks.some((c) => /^verify-epic:PENDING/i.test(c))) return { progress: `epic PR #${pr.number} is being verified` };
     return agent(`verify epic PR #${pr.number} (${t(e)})`, `/verify-epic ${pr.number}`, undefined, true);
   }
   if (is(e, "needs-briefing")) return you(`brief ${t(e)}`, `/brief ${n}`);
