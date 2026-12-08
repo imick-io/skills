@@ -668,7 +668,7 @@ const TWO_WAY = Boolean(SLACK_TOKEN && SLACK_CHANNEL && SLACK_USER);
 // whose answer an agent has yet to apply.
 const ASKS_FILE = HELD_FILE.replace(/agent-loop-held\.json$/, "agent-loop-asks.json");
 const ASK_KEEP_DAYS = 14;
-type Asked = { ts: string; n: number; suite?: boolean; seen: string; at: string; answered?: boolean };
+type Asked = { ts: string; n: number; suite?: boolean; seen: string; at: string; answered?: boolean; viaNotice?: boolean };
 type SlackMessage = { ts: string; user?: string; bot_id?: string; text?: string };
 function readAsks(): Asked[] {
   try { return JSON.parse(readFileSync(ASKS_FILE, "utf8")); } catch { return []; }
@@ -716,15 +716,16 @@ async function ask(text: string, on?: { n: number; suite?: boolean }) {
 // ASK_KEEP_DAYS.
 async function slackAnswers(): Promise<number> {
   if (!TWO_WAY || DRY_RUN) return 0;
+  let applied = await noticeReplies(); // may add answered issues to the list read next
   const asks = readAsks();
-  if (!asks.length) return 0;
-  let applied = 0;
+  if (!asks.length) return applied;
   const keep: Asked[] = [];
   for (const a of asks) {
     try {
       const issue = ghJson<{ state: string; labels: { name: string }[] }>("issue", "view", String(a.n), "--json", "state,labels");
       const waits = issue.labels.some((l) => l.name === LABEL.human);
       if (issue.state !== "OPEN" || (a.answered && !waits) || Date.now() - Date.parse(a.at) > ASK_KEEP_DAYS * 86_400_000) continue;
+      if (a.viaNotice) { keep.push(a); continue; } // answered in the sleep notice's thread: no thread of its own to read
       const { messages = [] } = await slack("conversations.replies", { channel: SLACK_CHANNEL!, ts: a.ts, oldest: a.seen, limit: "50" });
       const replies = messages.filter((m) => Number(m.ts) > Number(a.seen) && m.user === SLACK_USER && !m.bot_id && m.text?.trim());
       let open = true;
@@ -770,6 +771,198 @@ function applyAnswer(a: Asked, text: string, waits: boolean): { did: string; set
 // The issues whose Slack answer an agent has yet to apply: taken on in
 // every mode, since the question is settled and only the applying is left.
 const answeredInSlack = () => new Set(TWO_WAY ? readAsks().filter((a) => a.answered && !a.suite).map((a) => a.n) : []);
+
+// The sleep notice. When the loop finds nothing it may do, it says so in
+// Slack, with what waits on you, most held up first: the loop asleep while
+// tickets are open is the state you otherwise find out about hours later.
+// Sent once per change of that list (and again after NOTICE_REPEAT_HOURS),
+// not at every idle wait. With two-way Slack its thread takes your replies:
+// `#<n> <your answer>` goes on that issue and an agent applies it, `#<n> done`
+// closes a step of yours, `wake` passes now, `status` says what the loop is
+// doing. AGENTS_SLEEP_NOTICE=0 turns the notice off.
+const SLEEP_NOTICE = !["0", "false", "no", "off"].includes((process.env.AGENTS_SLEEP_NOTICE ?? "").toLowerCase());
+const NOTICE_FILE = HELD_FILE.replace(/agent-loop-held\.json$/, "agent-loop-notice.json");
+const NOTICE_REPEAT_HOURS = 12;
+const NOTICE_SHOWN = 8;
+// `older`: the few notices before this one, whose threads are still read: a
+// reply under yesterday's notice counts like one under today's.
+type NoticeThread = { ts: string; seen: string };
+type Notice = { key: string; at: string; ts?: string; seen?: string; older?: NoticeThread[] };
+const NOTICE_THREADS = 3;
+function readNotice(): Notice | undefined {
+  try { return JSON.parse(readFileSync(NOTICE_FILE, "utf8")); } catch { return undefined; }
+}
+function writeNotice(notice: Notice) {
+  try { writeFileSync(NOTICE_FILE, JSON.stringify(notice)); } catch { /* best effort: the notice is sent again */ }
+}
+
+// What waits on a person, in scope, as moves: for each open
+// `ready-for-human` issue, what is asked, what closing it frees, and the
+// reply that does it. Then the verified PRs that are theirs to merge (a
+// version's PR to main always; an epic's outside fast mode).
+type Move = { n: number; title: string; frees: number; step: boolean; suite: boolean; asks?: string; freed: { number: number; title: string }[]; epic?: { number: number; title: string } };
+const NEEDS = /(?:\*\*(?:Needs you|What I need from you):?\*\*:?|Question for @[\w-]+:)\s*([^\n]+)/i;
+const short = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text);
+function waitingOnYou(): { moves: Move[]; merges: { n: number; title: string }[] } {
+  const open = ghJson<{ number: number; title: string; body: string; labels: { name: string }[]; comments: { body: string }[]; milestone: { title: string } | null }[]>(
+    "issue", "list", "--state", "open", "--label", LABEL.human, "--json", "number,title,body,labels,comments,milestone", "--limit", "60")
+    .filter((i) => !i.labels.some((l) => l.name === LABEL.backlog) && inScope(i.number, epicFor(i.milestone?.title), i.labels));
+  const moves = open.map((i): Move => {
+    let frees = 0;
+    try { frees = Number(gh("api", `repos/${repo}/issues/${i.number}`, "--jq", ".issue_dependencies_summary.total_blocking // 0")) || 0; } catch { /* shown without the count */ }
+    // The newest wording of the ask: the last comment that states it, else the body.
+    const asks = [...i.comments.map((c) => c.body).reverse(), i.body].map((t) => t.match(NEEDS)?.[1]).find(Boolean);
+    const epic = epicFor(i.milestone?.title);
+    return { n: i.number, title: i.title, frees, asks: asks?.replace(/\s+/g, " ").trim(), freed: [],
+      step: i.labels.some((l) => l.name === LABEL.humanStep), suite: i.labels.some((l) => l.name === LABEL.suiteRun),
+      epic: epic && { number: epic.number, title: epic.title } };
+  }).sort((a, b) => b.frees - a.frees || Number(a.step) - Number(b.step) || a.n - b.n);
+  const merges = SCOPED ? [] : ghJson<{ number: number; title: string; headRefName: string; statusCheckRollup: { context?: string; state?: string }[] | null }[]>(
+    "pr", "list", "--state", "open", "--json", "number,title,headRefName,statusCheckRollup", "--limit", "50")
+    .filter((p) => (p.headRefName.startsWith("version/") || (p.headRefName.startsWith("epic/") && MODE === "normal"))
+      && (p.statusCheckRollup ?? []).some((c) => c.context === "verify-epic" && c.state === "SUCCESS"))
+    .map((p) => ({ n: p.number, title: p.title }));
+  return { moves, merges };
+}
+
+// One move, as three lines: what is asked, what it frees, what to reply.
+// Without the bot there is no thread to reply in: the move is made on GitHub.
+function moveLines(m: Move, rank: number, replies: boolean): string[] {
+  const lines = [`*${rank}. <${issueUrl(m.n)}|#${m.n}> ${short(m.title, 90)}*`];
+  if (m.asks) lines.push(`    Asked: ${short(m.asks, 240)}`);
+  const named = m.freed.slice(0, 3).map((f) => `#${f.number} ${short(f.title, 50)}`);
+  const more = m.frees - named.length;
+  const frees = [...named, ...(named.length && more > 0 ? [`${more} more behind ${named.length > 1 ? "them" : "it"}`] : [])];
+  if (!named.length && m.frees) frees.push(`${m.frees} ticket(s)`);
+  if (m.epic) frees.push(`epic #${m.epic.number} ${short(m.epic.title, 50)}, whose PR opens only once this is closed`);
+  lines.push(`    Frees: ${frees.length ? frees.join("; ") : "only itself"}`);
+  lines.push(`    To unblock: ${replies
+    ? (m.suite ? `reply \`#${m.n} run\` (the loop runs it, however long it takes) or \`#${m.n} skip\``
+      : m.step ? `do the step, then reply \`#${m.n} done\``
+      : `reply \`#${m.n} <your answer>\`; an agent goes on from it`)
+    : (m.suite ? `on the issue, swap \`${LABEL.human}\` for \`${LABEL.build}\` to have the loop run it, or close it as not planned`
+      : m.step ? "do the step, then close the issue"
+      : "answer in a comment on the issue")}`);
+  return lines;
+}
+
+async function sleepNotice() {
+  if (!SLEEP_NOTICE || DRY_RUN || !(TWO_WAY || ALERTS)) return;
+  try {
+    const { moves, merges } = waitingOnYou();
+    const key = [...moves.map((i) => `#${i.n}`), ...merges.map((m) => `pr${m.n}`)].join(",");
+    const last = readNotice();
+    if (last && last.key === key && Date.now() - Date.parse(last.at) < NOTICE_REPEAT_HOURS * 3_600_000) return;
+    // A step of yours that frees nothing is not why the loop sleeps: counted, not listed.
+    const listed = moves.filter((m) => m.frees || m.epic || !m.step);
+    const shown = listed.slice(0, NOTICE_SHOWN);
+    for (const m of shown) {
+      if (!m.frees) continue;
+      try { m.freed = ghJson<{ number: number; title: string; state: string }[]>("api", `repos/${repo}/issues/${m.n}/dependencies/blocking`).filter((f) => f.state === "open"); } catch { /* the count stands in */ }
+    }
+    const quiet = moves.length - listed.length;
+    const backedOff = [...strikes.values()].filter((v) => v.until > Date.now()).length;
+    const count = listed.length + merges.length;
+    const build = (replies: boolean) => {
+      const lines = [count
+        ? `The loop is asleep: it has nothing it may do. ${count === 1 ? "One move of yours restarts it" : `${count} moves of yours restart it, the one that frees the most first`}:`
+        : "The loop is asleep, and nothing waits on you: the queue is empty. Brief the next epic (`/brief <n>`) to give the agents work."];
+      shown.forEach((m, i) => lines.push("", ...moveLines(m, i + 1, replies)));
+      merges.forEach((m, i) => lines.push("", `*${shown.length + i + 1}. <https://github.com/${repo}/pull/${m.n}|PR #${m.n}> ${short(m.title, 90)}*`,
+        "    Verified and ready.", "    To unblock: merge it on GitHub; the loop goes on from the merge."));
+      if (listed.length > NOTICE_SHOWN) lines.push("", `…and ${listed.length - NOTICE_SHOWN} more that free less.`);
+      const foot: string[] = [];
+      if (quiet) foot.push(`${quiet} step(s) of yours free nothing yet and aren't listed.`);
+      if (backedOff) foot.push(`${backedOff} job(s) keep failing and are backed off: \`/why-sleeping\` says which.`);
+      foot.push(replies
+        ? `Reply in this thread. Also: \`wake\` starts a pass now, \`status\` says what the loop is doing. Without a reply it looks again in ${IDLE_MINUTES} min, or when something changes on GitHub.`
+        : `The loop looks again in ${IDLE_MINUTES} min, or when something changes on GitHub.`);
+      return [...lines, "", foot.join(" ")].join("\n");
+    };
+    let ts: string | undefined;
+    if (TWO_WAY) {
+      try { ts = (await slack("chat.postMessage", { channel: SLACK_CHANNEL!, text: `[${repo}] <@${SLACK_USER}> ${build(true)}` }, true)).ts; }
+      catch (error) { log(`two-way Slack failed (${String(error).slice(0, 200)}); sleep notice sent through the alerts webhook instead`); }
+    }
+    if (!ts) await webhook(`${MENTION}${build(false)}`);
+    const older = [...(last?.ts ? [{ ts: last.ts, seen: last.seen ?? last.ts }] : []), ...(last?.older ?? [])].slice(0, NOTICE_THREADS);
+    writeNotice({ key, at: new Date().toISOString(), ts, seen: ts, older });
+    log(`sleep notice sent: ${listed.length} waiting on you${merges.length ? `, ${merges.length} to merge` : ""}`);
+  } catch (error) {
+    log(`sleep notice skipped: ${String(error).slice(0, 200)}`);
+  }
+}
+
+// Your replies in the sleep notice's thread. Returns how many should wake
+// the loop (an answer put on an issue, or `wake`).
+async function noticeReplies(): Promise<number> {
+  const notice = readNotice();
+  if (!notice) return 0;
+  const current: NoticeThread | undefined = notice.ts ? { ts: notice.ts, seen: notice.seen ?? notice.ts } : undefined;
+  const threads = [...(current ? [current] : []), ...(notice.older ?? [])];
+  let did = 0;
+  for (const thread of threads) {
+    try {
+      const { messages = [] } = await slack("conversations.replies", { channel: SLACK_CHANNEL!, ts: thread.ts, oldest: thread.seen, limit: "50" });
+      const say = (text: string) => slack("chat.postMessage", { channel: SLACK_CHANNEL!, thread_ts: thread.ts, text }, true).catch(() => {});
+      for (const m of messages.filter((x) => Number(x.ts) > Number(thread.seen) && x.user === SLACK_USER && !x.bot_id && x.text?.trim())) {
+        const text = slackText(m.text!);
+        thread.seen = m.ts;
+        const word = text.toLowerCase().replace(/[`*_.!\s]+/g, "");
+        const on = text.match(/^#?(\d+)[\s:,-]+([\s\S]+)$/);
+        if (word === "wake") { did++; log("asked to wake in Slack"); await say("Passing now."); }
+        else if (word === "status") await say(statusLine());
+        else if (on) {
+          const said = answerIssue(Number(on[1]), on[2].trim());
+          did++;
+          log(`#${on[1]}: answered in the sleep notice's thread; ${said}`);
+          await say(`Got it: ${said}.`);
+        } else await say("Here I read `#<n> <your answer>`, `#<n> done`, `wake` and `status`. A question the loop asked has its own thread: answer it there.");
+      }
+    } catch (error) {
+      log(`Slack replies to the sleep notice skipped: ${String(error).slice(0, 200)}`);
+    }
+  }
+  if (current) notice.seen = current.seen;
+  writeNotice(notice);
+  return did;
+}
+
+// An answer given by issue number. `done` closes a step planned for you;
+// `run` and `skip` settle a Run ticket; anything else goes on the issue as
+// your comment, and an agent applies it when the issue is one an agent can
+// go on from (not a step of yours, an epic or a spec).
+function answerIssue(n: number, text: string): string {
+  let issue: { state: string; title: string; labels: { name: string }[] };
+  try { issue = ghJson("issue", "view", String(n), "--json", "state,title,labels"); } catch { return `#${n} wasn't found, nothing was changed`; }
+  if (issue.state !== "OPEN") return `#${n} is already closed, nothing was changed`;
+  const labels = issue.labels.map((l) => l.name);
+  const waits = labels.includes(LABEL.human);
+  const word = text.toLowerCase().replace(/[`*_.!\s]+/g, "");
+  if (word === "done" && labels.includes(LABEL.humanStep)) {
+    gh("issue", "close", String(n), "--comment", "**Answered in Slack:** done.");
+    return `#${n} ${issue.title}: closed as done`;
+  }
+  if (labels.includes(LABEL.suiteRun))
+    return `#${n}: ${applyAnswer({ ts: "", n, suite: true, seen: "", at: "" }, text, waits).did}`;
+  gh("issue", "comment", String(n), "--body", `**Answered in Slack:**\n\n${text}`);
+  if (!waits || NOT_UNBLOCKED.some((l) => labels.includes(l)))
+    return `your words are on #${n} as a comment${labels.includes(LABEL.humanStep) ? "; reply `#" + n + " done` to close it" : ""}`;
+  writeAsks([...readAsks().filter((a) => a.n !== n), { ts: `notice-${n}`, n, seen: "", at: new Date().toISOString(), answered: true, viaNotice: true }]);
+  return `your answer is on #${n}, and an agent applies it on the next pass`;
+}
+
+// What the loop is doing, in a line, from its own status file.
+function statusLine(): string {
+  try {
+    const s = JSON.parse(readFileSync(STATUS_FILE, "utf8")) as { state?: string; until?: string; lastPassAt?: string; building?: number[]; checking?: number[]; backoff?: unknown[] };
+    const at = (iso?: string) => iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "?";
+    const list = (ns: number[] | undefined, none: string) => ns?.length ? ns.map((n) => `#${n}`).join(", ") : none;
+    return `The loop is ${s.state ?? "running"}${s.until ? ` until about ${at(s.until)}` : ""}; last pass at ${at(s.lastPassAt)}. Building: ${list(s.building, "nothing")}. Checking epics: ${list(s.checking, "none")}.${s.backoff?.length ? ` ${s.backoff.length} job(s) backed off.` : ""}`;
+  } catch {
+    return "The loop is running, but its status couldn't be read.";
+  }
+}
 const issueUrl = (n: number) => `https://github.com/${repo}/issues/${n}`;
 
 function comment(n: number, body: string) {
@@ -3548,6 +3741,7 @@ for (;;) {
     if (stopRequested()) await stopNicely(0);
   } else if (!worked) {
     log(`nothing ready; sleeping ${IDLE_MINUTES} min${POLL_MINUTES > 0 ? `, or until something changes on GitHub` : ""}`);
+    await sleepNotice();
     await idle(IDLE_MINUTES, { watch: true });
     if (stopRequested()) await stopNicely(0);
   }
