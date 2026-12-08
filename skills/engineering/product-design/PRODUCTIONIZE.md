@@ -15,4 +15,6 @@ The user has said the design is agreed. Turn the mockup into a spec and producti
 
    Every ticket links the agreed route and the `design/NN-<slug>` screenshots, and its acceptance criteria include "matches the agreed screenshots".
 
+   Then close the UI spec, with a comment naming the tickets: they carry it from here, and the agent loop reads an open, approved spec as tickets still to cut.
+
 5. **Hand off.** Update the Design section: `**Phase:** productionizing`, and **Next:** the first unblocked ticket, by name. Report the UI spec and tickets created, by name with links.

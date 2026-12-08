@@ -780,6 +780,22 @@ function prepareEpic(epic: Epic, { ticketNext = false } = {}): string | undefine
   return path;
 }
 
+// Git gives a branch to one worktree only. A main checkout left on an epic
+// branch (a session that looked at it, a merge done by hand) made every pass
+// fail at `git worktree add`. A clean checkout is detached where it stands:
+// same commit, same files, and the branch is free. A dirty one is yours.
+function freeMainCheckout(branch: string, remote: boolean) {
+  let current = "";
+  try { current = git(undefined, "symbolic-ref", "--short", "-q", "HEAD"); } catch { return; } // detached already
+  if (current !== branch) return;
+  if (git(undefined, "status", "--porcelain", "--untracked-files=no"))
+    throw new Error(`this checkout is on ${branch} with uncommitted changes, and the loop needs that branch for its worktree: commit or stash them, then \`git switch main\``);
+  if (remote && !tryGit(undefined, "merge-base", "--is-ancestor", branch, `origin/${branch}`))
+    throw new Error(`this checkout is on ${branch} with commits that aren't on origin, and the loop needs that branch for its worktree: push them, then \`git switch main\``);
+  git(undefined, "checkout", "--quiet", "--detach");
+  log(`this checkout was on ${branch}, which the loop's worktree needs: detached it at the same commit (\`git switch main\` to go back to main)`);
+}
+
 // The epic's worktree, created or brought up to its remote branch. When both
 // moved (the loop landed tickets it hasn't pushed yet, and someone pushed to
 // the epic branch meanwhile), it merges the remote in and pushes, keeping
@@ -790,6 +806,7 @@ function epicWorktree(epic: Epic): string {
   const remote = tryGit(undefined, "rev-parse", "--verify", "--quiet", `origin/${epic.branch}`);
   if (!existsSync(path)) {
     mkdirSync(WORKTREES, { recursive: true });
+    freeMainCheckout(epic.branch, remote);
     if (remote) git(undefined, "worktree", "add", "-B", epic.branch, path, `origin/${epic.branch}`);
     else git(undefined, "worktree", "add", "-b", epic.branch, path, `origin/${epic.base}`);
   } else if (remote && !tryGit(path, "merge", "--ff-only", "--quiet", `origin/${epic.branch}`)) {
@@ -1710,7 +1727,7 @@ function instructions(j: PlanJob): string {
     case "revise":
       return `The spec #${j.spec} of epic #${j.epic.number} has review comments. ${wayfinder}, following the Revise section for spec #${j.spec}${j.map ? ` and map #${j.map}` : ""}.`;
     case "tickets":
-      return `The spec #${j.spec} of epic #${j.epic.number} is approved. Read \`.claude/skills/to-tickets/SKILL.md\` and follow it for spec #${j.spec}: publish the tickets with \`ready-for-agent\` in milestone "${j.epic.milestone}". Then remove \`ready-for-human\` from the spec, comment (starting with the AI disclaimer) the tickets created, and close the spec.`;
+      return `The spec #${j.spec} of epic #${j.epic.number} is approved. Read \`.claude/skills/to-tickets/SKILL.md\` and follow it for spec #${j.spec}: publish the tickets with \`ready-for-agent\` in milestone "${j.epic.milestone}". First list that milestone's tickets, open and closed: a slice of the spec that already has its ticket there (cut by a person, or by a design session) is not cut again, and when every slice has one, publish none. Then remove \`ready-for-human\` from the spec, comment (starting with the AI disclaimer) the tickets created or found, and close the spec.`;
   }
 }
 
@@ -1820,6 +1837,7 @@ async function verifyEpics(): Promise<number> {
   return ran;
 }
 
+const stepsAsked = new Set<string>(); // epic and its open steps, asked once per loop run
 async function verifyEpic(e: { number: number; title: string; body: string; labels: { name: string }[]; milestone: { title: string } | null }): Promise<number> {
   const branch = e.body.match(EPIC_BRANCH)?.[1];
   const milestone = e.milestone?.title;
@@ -1833,7 +1851,17 @@ async function verifyEpic(e: { number: number; title: string; body: string; labe
   if (base !== "main") for (const i of items) {
     if (i.state === "OPEN" && i.labels.some((l) => l.name === LABEL.suiteRun)) { skipEpicSuite(i); i.state = "CLOSED"; }
   }
-  if (!items.length || items.some((i) => i.state === "OPEN")) return 0; // not planned yet, or still building (backlog items don't count)
+  const open = items.filter((i) => i.state === "OPEN");
+  // Built, and held only by steps planned for a person: nothing says so
+  // unless the loop does, and every epic behind this one waits meanwhile.
+  if (open.length && open.every((i) => i.labels.some((l) => l.name === LABEL.humanStep)) && items.some((i) => i.state !== "OPEN")) {
+    const key = `${e.number}:${open.map((i) => i.number).join(",")}`;
+    if (!stepsAsked.has(key)) {
+      stepsAsked.add(key);
+      await ask(`Epic #${e.number} ${e.title} is built; its PR waits only on your step(s): ${open.map((i) => `#${i.number} ${i.title}`).join("; ").slice(0, 600)}. Do them and close them, or move one that can only be done after the merge (on the deployed app, say) out of milestone "${milestone}": https://github.com/${repo}/issues/${e.number}`);
+    }
+  }
+  if (!items.length || open.length) return 0; // not planned yet, or still building (backlog items don't count)
   // Planned means charted or specified. A milestone holding only bugs is an
   // epic nobody planned (its mockup got verified, #12), not one that is done.
   // A suites epic is planned by the loop: its tickets are the version's runs.
@@ -2250,12 +2278,34 @@ function matchesGlob(file: string, glob: string): boolean {
 // CI green on the epic branch; the new head is then verified and merged. A
 // merge GitHub still refuses (a required review, say) is asked of you once per PR.
 const mergeAsked = new Set<number>();
+// The loop's own checks on an epic PR: `verify-epic` is the status it sets,
+// `epic-gate` the status computed from it and from the milestone. Neither is
+// a CI job, so neither can be "fixed" on the branch: a "CI is red" ticket
+// for `epic-gate` kept the milestone open, which kept `epic-gate` red.
+const OWN_CHECKS = ["epic-gate", "verify-epic"];
+const GATE_WAIT_MINUTES = 30;
+const gateRedSince = new Map<string, number>(); // head commit → when its gate was first seen red
 
 async function mergeEpic(pr: { number: number; headRefOid: string }, e: { number: number; labels: { name: string }[] }, branch: string, milestone: string, base = "main"): Promise<number> {
-  const checks = prChecks(pr.number);
+  const all = prChecks(pr.number);
+  const checks = all.filter((c) => !OWN_CHECKS.includes(c.name));
   if (checks.some((c) => c.bucket === "pending")) return 0;
   const red = checks.filter((c) => c.bucket === "fail" || c.bucket === "cancel");
   if (red.length) return redChecksTicket(pr, e, branch, milestone, red);
+  // The gate is evaluated by a workflow, a minute or so after the status it
+  // reads: red here usually means "not evaluated yet". Wait for it; one that
+  // stays red is yours to read (mocks/ left in the code, say), asked once.
+  if (all.some((c) => c.name === "epic-gate" && (c.bucket === "fail" || c.bucket === "pending"))) {
+    const since = gateRedSince.get(pr.headRefOid) ?? Date.now();
+    gateRedSince.set(pr.headRefOid, since);
+    if (Date.now() - since > GATE_WAIT_MINUTES * 60_000 && !mergeAsked.has(pr.number)) {
+      mergeAsked.add(pr.number);
+      let why = "";
+      try { why = gh("api", `repos/${repo}/commits/${pr.headRefOid}/status`, "--jq", '[.statuses[] | select(.context=="epic-gate")][0].description // ""'); } catch { /* the link says it */ }
+      await ask(`Epic #${e.number} is verified and its CI is green, but \`epic-gate\` has been red on PR #${pr.number} for ${GATE_WAIT_MINUTES} min${why ? ` ("${why}")` : ""}: https://github.com/${repo}/pull/${pr.number}`);
+    }
+    return 0;
+  }
   for (const method of ["--merge", "--squash"]) {
     try {
       gh("pr", "merge", String(pr.number), method);
