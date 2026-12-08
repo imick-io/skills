@@ -99,7 +99,8 @@
 //   - a `ready-for-human` issue gets an agent that answers it when it's
 //     confident enough (AGENTS_THRESHOLD, 70 by default) and sends it
 //     back to the agents, or asks you on the issue and pings you in Slack;
-//     your comment there is the answer, applied on the next pass,
+//     your comment there (or, with two-way Slack, your reply in the Slack
+//     thread) is the answer, applied on the next pass,
 //   - an autopilot spec is approved when no decision is below the threshold;
 //     otherwise you're asked about the ones that are,
 //   - an epic PR whose verification passed is merged to main once its
@@ -621,8 +622,7 @@ const isLimit = (reason: string) => /usage limit|rate limit|429/i.test(reason);
 const repo = gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner");
 const me = gh("api", "user", "--jq", ".login");
 
-async function alert(text: string) {
-  log(text);
+async function webhook(text: string) {
   if (!ALERTS) return;
   await fetch(ALERTS, {
     method: "POST",
@@ -630,9 +630,130 @@ async function alert(text: string) {
     body: JSON.stringify({ text: `[${repo}] ${text}` }),
   }).catch(() => {});
 }
+async function alert(text: string) {
+  log(text);
+  await webhook(text);
+}
 
-// An alert that needs your answer: it mentions you, so Slack notifies you.
-const ask = (text: string) => alert(`${MENTION}${text}`);
+// Two-way Slack: with SLACK_BOT_TOKEN, SLACK_CHANNEL_ID and SLACK_USER_ID
+// set, a question about an issue is posted by the bot, and your reply in
+// its thread is your answer: the loop copies it onto the issue as your
+// comment and an agent goes on from it, in every mode. On a Run ticket over the time
+// limit, `run` has the loop run it and `skip` closes it. Only replies from
+// SLACK_USER_ID count: a reply can start a build. The loop reads the threads
+// every AGENTS_POLL_MINUTES, so it needs no public address. Without the
+// three, questions go out through the alerts webhook, one way, as before.
+const SLACK_TOKEN = process.env.SLACK_BOT_TOKEN;
+const SLACK_CHANNEL = process.env.SLACK_CHANNEL_ID;
+const SLACK_USER = process.env.SLACK_USER_ID;
+const TWO_WAY = Boolean(SLACK_TOKEN && SLACK_CHANNEL && SLACK_USER);
+// The questions still open in Slack, kept across restarts beside the loop's
+// other state. `seen` is the last reply applied; `answered` marks an issue
+// whose answer an agent has yet to apply.
+const ASKS_FILE = HELD_FILE.replace(/agent-loop-held\.json$/, "agent-loop-asks.json");
+const ASK_KEEP_DAYS = 14;
+type Asked = { ts: string; n: number; suite?: boolean; seen: string; at: string; answered?: boolean };
+type SlackMessage = { ts: string; user?: string; bot_id?: string; text?: string };
+function readAsks(): Asked[] {
+  try { return JSON.parse(readFileSync(ASKS_FILE, "utf8")); } catch { return []; }
+}
+function writeAsks(asks: Asked[]) {
+  try { writeFileSync(ASKS_FILE, JSON.stringify(asks)); } catch { /* best effort: a lost question is asked again on the issue */ }
+}
+async function slack(method: string, params: Record<string, string>, post = false): Promise<{ ts?: string; messages?: SlackMessage[] }> {
+  const url = `https://slack.com/api/${method}`;
+  const auth = { Authorization: `Bearer ${SLACK_TOKEN}` };
+  const res = post
+    ? await fetch(url, { method: "POST", headers: { ...auth, "Content-Type": "application/json; charset=utf-8" }, body: JSON.stringify(params) })
+    : await fetch(`${url}?${new URLSearchParams(params)}`, { headers: auth });
+  const body = await res.json() as { ok: boolean; error?: string; ts?: string; messages?: SlackMessage[] };
+  if (!body.ok) throw new Error(`Slack ${method}: ${body.error ?? res.status}`);
+  return body;
+}
+// Slack sends text with its own escapes and link markup: back to plain text.
+const slackText = (text: string) => text
+  .replace(/<(https?:[^|>]+)\|[^>]*>/g, "$1").replace(/<(https?:[^>]+)>/g, "$1")
+  .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").trim();
+
+// A question for you: it mentions you, so Slack notifies you. With `on` (the
+// issue it is about) and two-way Slack, your reply in its thread answers it.
+async function ask(text: string, on?: { n: number; suite?: boolean }) {
+  if (!TWO_WAY || !on) return alert(`${MENTION}${text}`);
+  log(text);
+  const how = on.suite
+    ? "Reply in this thread: `run` and the loop runs it, however long it takes; `skip` and it is closed as not planned."
+    : "Reply in this thread: the loop puts your answer on the issue and goes on from it.";
+  try {
+    const sent = await slack("chat.postMessage", { channel: SLACK_CHANNEL!, text: `[${repo}] <@${SLACK_USER}> ${text}\n${how}` }, true);
+    if (!sent.ts) throw new Error("Slack chat.postMessage: no message timestamp");
+    // One open question per issue: a newer one replaces the older thread.
+    writeAsks([...readAsks().filter((a) => a.n !== on.n), { ts: sent.ts, n: on.n, suite: on.suite, seen: sent.ts, at: new Date().toISOString() }]);
+  } catch (error) {
+    log(`two-way Slack failed (${String(error).slice(0, 200)}); sent through the alerts webhook instead`);
+    await webhook(`${MENTION}${text}`);
+  }
+}
+
+// Your replies in the open questions' threads, applied. Returns how many.
+// A question leaves the list when its issue closes, when an agent has
+// applied its answer (the issue no longer waits on a person), or after
+// ASK_KEEP_DAYS.
+async function slackAnswers(): Promise<number> {
+  if (!TWO_WAY || DRY_RUN) return 0;
+  const asks = readAsks();
+  if (!asks.length) return 0;
+  let applied = 0;
+  const keep: Asked[] = [];
+  for (const a of asks) {
+    try {
+      const issue = ghJson<{ state: string; labels: { name: string }[] }>("issue", "view", String(a.n), "--json", "state,labels");
+      const waits = issue.labels.some((l) => l.name === LABEL.human);
+      if (issue.state !== "OPEN" || (a.answered && !waits) || Date.now() - Date.parse(a.at) > ASK_KEEP_DAYS * 86_400_000) continue;
+      const { messages = [] } = await slack("conversations.replies", { channel: SLACK_CHANNEL!, ts: a.ts, oldest: a.seen, limit: "50" });
+      const replies = messages.filter((m) => Number(m.ts) > Number(a.seen) && m.user === SLACK_USER && !m.bot_id && m.text?.trim());
+      let open = true;
+      for (const m of replies) {
+        const { did, settled } = applyAnswer(a, slackText(m.text!), waits);
+        a.seen = m.ts;
+        applied++;
+        log(`#${a.n}: answered in Slack; ${did}`);
+        await slack("chat.postMessage", { channel: SLACK_CHANNEL!, thread_ts: a.ts, text: `Got it: ${did}.` }, true).catch(() => {});
+        if (settled) { open = false; break; } // run or skip settles a Run ticket
+        a.answered = true;
+      }
+      if (open) keep.push(a);
+    } catch (error) {
+      keep.push(a);
+      log(`Slack answers for #${a.n} skipped: ${String(error).slice(0, 200)}`);
+    }
+  }
+  // A question asked while the threads were read is in the file, not in `asks`.
+  const read = new Set(asks.map((a) => a.ts));
+  writeAsks([...keep, ...readAsks().filter((a) => !read.has(a.ts))]);
+  return applied;
+}
+
+// One reply, applied to its issue. Your words go on the issue without the AI
+// line, so every step that waits for "a comment from a person" sees one.
+// A Run ticket is settled by `run` or `skip` alone; anything else said on
+// one is kept on the issue and the question stays open.
+function applyAnswer(a: Asked, text: string, waits: boolean): { did: string; settled?: boolean } {
+  const word = text.toLowerCase().replace(/[`*_.!\s]+/g, "");
+  if (a.suite && waits && ["run", "yes", "go", "ok"].includes(word)) {
+    gh("issue", "comment", String(a.n), "--body", "**Answered in Slack:** run it.");
+    gh("issue", "edit", String(a.n), "--remove-label", LABEL.human, "--add-label", LABEL.build);
+    return { did: "the loop runs it, however long it takes", settled: true };
+  }
+  if (a.suite && ["skip", "no"].includes(word)) {
+    gh("issue", "close", String(a.n), "--reason", "not planned", "--comment", "**Answered in Slack:** skip it.");
+    return { did: "closed as not planned", settled: true };
+  }
+  gh("issue", "comment", String(a.n), "--body", `**Answered in Slack:**\n\n${text}`);
+  return { did: a.suite ? "your words are on the issue; reply `run` or `skip` to settle it" : "your answer is on the issue, and an agent applies it on the next pass" };
+}
+// The issues whose Slack answer an agent has yet to apply: taken on in
+// every mode, since the question is settled and only the applying is left.
+const answeredInSlack = () => new Set(TWO_WAY ? readAsks().filter((a) => a.answered && !a.suite).map((a) => a.n) : []);
 const issueUrl = (n: number) => `https://github.com/${repo}/issues/${n}`;
 
 function comment(n: number, body: string) {
@@ -977,6 +1098,7 @@ async function pass(): Promise<number> {
   epicBlockedCache.clear();
   lastPassAt = new Date().toISOString();
   writeStatus("passing");
+  await slackAnswers();
   // Tickets first: their slots are the loop's throughput. What triage,
   // unblocking and planning make ready is picked up by the next pass, which
   // starts at once because they count as work.
@@ -1141,6 +1263,18 @@ async function work(t: Ticket, epicPath?: string) {
   syncTracker();
 }
 
+// A ticket its agent handed to a person, asked in Slack with the agent's
+// "Needs you" line. Two-way Slack only: without it the hand-back stays on the
+// issue, as before. In fast and supersonic mode the unblock step takes the
+// ticket on the next pass and does its own asking.
+async function askHandedBack(t: Ticket, labels: string[]) {
+  const suite = t.kind === "suite"; // never the unblock step's: asked in every mode
+  if (!TWO_WAY || (!suite && unblocks(t.epic ? t.epic.mode : modeOf(labels)))) return;
+  const last = gh("issue", "view", String(t.number), "--json", "comments", "--jq", '.comments[-1].body // ""');
+  const needs = last.match(/\*\*Needs you:?\*\*:?\s*([^\n]+)/)?.[1] ?? "the agent stopped without a fix; its last comment says why.";
+  await ask(`Your answer needed on #${t.number} ${t.title}: ${needs.slice(0, 500)} ${issueUrl(t.number)}`, { n: t.number, suite });
+}
+
 // Whether the ticket moved on: landed, or handed to a person. A conflict with
 // the epic branch sends it back to the queue, to be built again.
 async function settle(t: Ticket, commits: number, epicPath?: string): Promise<boolean> {
@@ -1154,6 +1288,7 @@ async function settle(t: Ticket, commits: number, epicPath?: string): Promise<bo
       gh("issue", "edit", String(t.number), "--remove-label", whoLabel(t), "--add-label", LABEL.human);
     }
     release(t, "no commits; handed to a person");
+    await askHandedBack(t, labels);
     return true;
   }
   // A ticket that can't land (a push refused, gh down) is released with its
@@ -1174,7 +1309,7 @@ async function settleSuite(t: Ticket, commits: number): Promise<boolean> {
   if (issue.state !== "OPEN") { log(`#${t.number}: suite green, closed by the agent`); return true; }
   const blocked = Number(gh("api", `repos/${repo}/issues/${t.number}`, "--jq", ".issue_dependencies_summary.blocked_by // 0"));
   if (blocked > 0) { release(t, `suite red; waits on the ${blocked} bug(s) it filed`); return true; }
-  if (labels.includes(LABEL.human)) { release(t, "handed to a person by the agent"); return true; }
+  if (labels.includes(LABEL.human)) { release(t, "handed to a person by the agent"); await askHandedBack(t, labels); return true; }
   if (labels.includes(LABEL.build)) gh("issue", "edit", String(t.number), "--remove-label", LABEL.build, "--add-label", LABEL.human);
   release(t, "the run neither passed, failed nor asked; handed to a person");
   return true;
@@ -2047,10 +2182,11 @@ function suiteRunsFor(e: { number: number; labels: { name: string }[] }, branch:
         `Run it yourself on \`${branch}\` and close this, relabel it \`${LABEL.build}\` (remove \`${LABEL.human}\`) to have the loop run it however long it takes, or close it as not planned to skip it.\n\n`
       : "";
     const shown = touched.slice(0, 5).map((f) => `\`${f}\``).join(", ") + (touched.length > 5 ? ` and ${touched.length - 5} more` : "");
-    gh("issue", "create", "--title", `Run ${s.name}`, "--label", labels.join(","), "--milestone", milestone, "--body",
+    const created = gh("issue", "create", "--title", `Run ${s.name}`, "--label", labels.join(","), "--milestone", milestone, "--body",
       `> *This was generated by AI in the agent loop.*\n\n${needs}\`${branch}\` changes files that \`${s.file}\` covers (${shown}), and this epic has no run of **${s.name}** yet. ` +
       `It runs on the finished epic branch; green closes this ticket, red files bugs under this epic that it then waits on. The epic's PR opens, or merges if it is already open, only once this is closed.\n\n` +
       `- Suite: \`${s.file}\`\n- Command: \`${s.command}\`\n- Takes: ${s.takes || "?"}\n${time.line}\n${risk?.line ?? "- Risk: unknown (no diff to read it from)"}\n- Runs via: ${s.runsVia}\n\nPart of #${e.number}.\n\n${SUITE_CHECK}`);
+    if (over) askSuiteRun(created, s.name, time.minutes, branch);
     log(`epic #${e.number}: filed "Run ${s.name}" (${over ? "for a person: over the time limit" : s.runsVia}; risk ${risk?.level ?? "unknown"}); its diff touches ${touched.length} file(s) the suite covers`);
     filed++;
   }
@@ -2167,9 +2303,10 @@ function fileVersionRuns(version: string, mine: SuitesEpic) {
     const why = last
       ? `\`${mine.branch}\` changed ${touched.length} file(s) that \`${s.file}\` covers since its last green run (#${last.number}, ${last.on})`
       : `\`${s.file}\` has no green run on record`;
-    gh("issue", "create", "--title", `Run ${s.name}`, "--label", [LABEL.suiteRun, s.runsVia === "human" || over ? LABEL.human : LABEL.build].join(","), "--milestone", mine.milestone, "--body",
+    const created = gh("issue", "create", "--title", `Run ${s.name}`, "--label", [LABEL.suiteRun, s.runsVia === "human" || over ? LABEL.human : LABEL.build].join(","), "--milestone", mine.milestone, "--body",
       `> *This was generated by AI in the agent loop.*\n\n${needs}${version} is finished: ${why}. It runs on \`${mine.branch}\`; green closes this ticket, red files bugs in this milestone that it then waits on. \`${mine.branch}\` gets its PR to \`main\` once every run is closed.\n\n` +
       `- Suite: \`${s.file}\`\n- Command: \`${s.command}\`\n- Takes: ${s.takes || "?"}\n${time.line}\n${risk?.line ?? "- Risk: unknown (no earlier green run to read a diff from)"}\n- Runs via: ${s.runsVia}\n\nPart of #${mine.number}.\n\n${SUITE_CHECK}`);
+    if (over) askSuiteRun(created, s.name, time.minutes, mine.branch);
   }
   log(`version ${version} is finished: filed ${stale.length} run(s) on ${mine.branch} under suites epic #${mine.number} (${stale.map(({ s }) => s.name).join(", ")})`);
 }
@@ -2224,6 +2361,14 @@ function suiteRisk(s: Suite, from: string, to: string): Risk | undefined {
   return { level, line: `- Risk: ${level} (computed from the diff: ${what}${other ? `, plus ${other} test or doc file(s)` : ""})` };
 }
 
+// A Run ticket filed over the time limit is a person's from the start: with
+// two-way Slack the loop asks whether to run it, instead of leaving it there.
+function askSuiteRun(created: string, name: string, minutes: number, branch: string) {
+  const n = Number(created.match(/\/issues\/(\d+)/)?.[1]);
+  if (!TWO_WAY || !n) return;
+  void ask(`Run ${name} (#${n}) on ${branch}? It takes about ${durationOf(minutes)}, over the loop's ${durationOf(SUITE_MAX_MINUTES)} limit. ${issueUrl(n)}`, { n, suite: true });
+}
+
 // A Run ticket's turn has come (it is unblocked and labelled for an agent).
 // The first time, the loop writes on it what is now known and wasn't when
 // the ticket was planned: what the branch really changed in what the suite
@@ -2258,6 +2403,7 @@ function suiteTurn(issue: { number: number; title: string; body: string }, epic?
     `- Or have the loop run it, however long it takes: \`gh issue edit ${issue.number} --remove-label ${LABEL.human} --add-label ${LABEL.build}\`\n` +
     `- Or skip it: \`gh issue close ${issue.number} --reason "not planned"\`\n\n${facts}`);
   gh("issue", "edit", String(issue.number), "--remove-label", LABEL.build, "--add-label", LABEL.human);
+  if (TWO_WAY) void ask(`Run ${s.name} (#${issue.number})? It takes about ${durationOf(time.minutes)}, over the loop's ${durationOf(SUITE_MAX_MINUTES)} limit, and its risk reads ${risk?.level ?? "unknown"}. ${issueUrl(issue.number)}`, { n: issue.number, suite: true });
   log(`#${issue.number}: ${s.name} takes about ${durationOf(time.minutes)}, over the ${SUITE_MAX_MINUTES} min limit; handed to a person (risk ${risk?.level ?? "unknown"})`);
   return false;
 }
@@ -2545,6 +2691,7 @@ const lastIsAi = (i: Issue) => isAiComment(i.comments?.at(-1)?.body ?? AI_NOTE);
 
 // The ready-for-human issues fast mode would take on. Reads only.
 function unblockCandidates() {
+  const answered = answeredInSlack(); // your answer is there: applying it is agent work in every mode
   return ghJson<Waiting[]>("issue", "list", "--state", "open", "--label", LABEL.human,
     "--json", "number,title,state,body,labels,comments,milestone", "--limit", "100")
     .filter((i) => !NOT_UNBLOCKED.some((l) => has(i, l)) && !(has(i, LABEL.asked) && lastIsAi(i))) // asked: wait for your comment
@@ -2552,7 +2699,7 @@ function unblockCandidates() {
       const epic = epicFor(i.milestone?.title);
       return { i, epic, mode: epic ? epic.mode : modeOf(i.labels.map((l) => l.name)) };
     })
-    .filter(({ epic, mode }) => !epic?.manual && unblocks(mode)) // a hand-run epic's questions are the person's
+    .filter(({ i, epic, mode }) => !epic?.manual && (unblocks(mode) || (answered.has(i.number) && !lastIsAi(i)))) // a hand-run epic's questions are the person's
     .filter(({ i, epic }) => inScope(i.number, epic, i.labels))
     .filter(({ i, epic }) => !(epic && i.title === conflictTitle(epic))); // conflicts have their own step, in every mode
 }
@@ -2585,7 +2732,7 @@ async function resolveEpicConflicts(): Promise<number> {
 }
 
 async function unblock(): Promise<number> {
-  if (MODE === "normal" && !labelledEpics()) return 0;
+  if (MODE === "normal" && !labelledEpics() && !answeredInSlack().size) return 0;
   for (const [name, color] of [[LABEL.fast, "d93f0b"], [LABEL.supersonic, "b60205"], [LABEL.asked, "fbca04"], [LABEL.assumed, "f9d0c4"], [LABEL.unblocking, "fbca04"]] as const) {
     try { gh("label", "create", name, "--color", color, "--force"); } catch { /* exists */ }
   }
@@ -2613,7 +2760,7 @@ async function unblock(): Promise<number> {
       const result = unblockSchema.parse(run.output);
       if (result.outcome === "asked") {
         gh("issue", "edit", String(i.number), "--add-label", LABEL.asked);
-        await ask(`Your answer needed on #${i.number} ${i.title}: ${result.summary} Reply on the issue: ${issueUrl(i.number)}`);
+        await ask(`Your answer needed on #${i.number} ${i.title}: ${result.summary} Reply on the issue: ${issueUrl(i.number)}`, { n: i.number });
         return;
       }
       const edit = ["issue", "edit", String(i.number), "--remove-label", LABEL.human, ...(has(i, LABEL.asked) ? ["--remove-label", LABEL.asked] : [])];
@@ -2772,7 +2919,7 @@ async function resolveConflicts(issue: Issue, epic: Epic): Promise<boolean> {
     const markers = tryGit(undefined, "grep", "-q", "-E", "^(<<<<<<<|>>>>>>>)( |$)", branch);
     if (!commits || markers) {
       gh("issue", "edit", String(n), "--add-label", LABEL.asked);
-      await ask(`The loop couldn't resolve the conflicts between ${epic.branch} and ${epic.base} (epic #${epic.number}). See #${n}: ${issueUrl(n)}`);
+      await ask(`The loop couldn't resolve the conflicts between ${epic.branch} and ${epic.base} (epic #${epic.number}). See #${n}: ${issueUrl(n)}`, { n });
       return true;
     }
     const tree = git(undefined, "rev-parse", `${branch}^{tree}`);
@@ -2834,7 +2981,7 @@ async function approveSpecs(): Promise<number> {
       continue;
     }
     comment(s.number, `${SPEC_ASK}: ${low.length === 1 ? "this decision is" : "these decisions are"} below ${THRESHOLD}%. Comment your call on each (or that it stands), or add the \`spec-approved\` label to accept them as they are.\n\n${low.join("\n")}`);
-    await ask(`Your call needed on ${low.length} decision(s) in spec #${s.number} ${s.title}: ${issueUrl(s.number)}`);
+    await ask(`Your call needed on ${low.length} decision(s) in spec #${s.number} ${s.title}: ${issueUrl(s.number)}`, { n: s.number });
   }
   return approved;
 }
@@ -3178,6 +3325,10 @@ async function idle(minutes: number, { wakeable = false, watch = false, state = 
         log(`GitHub changed (${changed.slice(0, 5).join(", ")}${changed.length > 5 ? ", …" : ""}); passing now`);
         break;
       }
+    }
+    if ((watch || wakeable) && (i + 1) % Math.max(POLL_MINUTES, 2) === 0 && await slackAnswers()) {
+      log("answered in Slack; passing now");
+      break;
     }
   }
   woken = false;
