@@ -10,6 +10,7 @@
   - `#12 done` closes a step that was planned as yours (`human-step`).
   - `#12 run` or `#12 skip` settles a Run ticket.
   - `wake` starts a pass now; `status` says what the loop is doing.
+- A reply that changes something (an answer, `done`, `run`, `skip`, `wake`) ends the sleep: the loop passes again as soon as it reads it, within `AGENTS_POLL_MINUTES`. Replies under the three notices before the newest are read too.
 - With only the alerts webhook, the notice still arrives, one way.
 - `AGENTS_SLEEP_NOTICE=0` turns it off.
 

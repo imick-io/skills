@@ -781,7 +781,11 @@ const SLEEP_NOTICE = !["0", "false", "no", "off"].includes((process.env.AGENTS_S
 const NOTICE_FILE = HELD_FILE.replace(/agent-loop-held\.json$/, "agent-loop-notice.json");
 const NOTICE_REPEAT_HOURS = 12;
 const NOTICE_SHOWN = 8;
-type Notice = { key: string; at: string; ts?: string; seen?: string };
+// `older`: the few notices before this one, whose threads are still read: a
+// reply under yesterday's notice counts like one under today's.
+type NoticeThread = { ts: string; seen: string };
+type Notice = { key: string; at: string; ts?: string; seen?: string; older?: NoticeThread[] };
+const NOTICE_THREADS = 3;
 function readNotice(): Notice | undefined {
   try { return JSON.parse(readFileSync(NOTICE_FILE, "utf8")); } catch { return undefined; }
 }
@@ -878,7 +882,8 @@ async function sleepNotice() {
       catch (error) { log(`two-way Slack failed (${String(error).slice(0, 200)}); sleep notice sent through the alerts webhook instead`); }
     }
     if (!ts) await webhook(`${MENTION}${build(false)}`);
-    writeNotice({ key, at: new Date().toISOString(), ts, seen: ts });
+    const older = [...(last?.ts ? [{ ts: last.ts, seen: last.seen ?? last.ts }] : []), ...(last?.older ?? [])].slice(0, NOTICE_THREADS);
+    writeNotice({ key, at: new Date().toISOString(), ts, seen: ts, older });
     log(`sleep notice sent: ${listed.length} waiting on you${merges.length ? `, ${merges.length} to merge` : ""}`);
   } catch (error) {
     log(`sleep notice skipped: ${String(error).slice(0, 200)}`);
@@ -889,29 +894,33 @@ async function sleepNotice() {
 // the loop (an answer put on an issue, or `wake`).
 async function noticeReplies(): Promise<number> {
   const notice = readNotice();
-  if (!notice?.ts) return 0;
+  if (!notice) return 0;
+  const current: NoticeThread | undefined = notice.ts ? { ts: notice.ts, seen: notice.seen ?? notice.ts } : undefined;
+  const threads = [...(current ? [current] : []), ...(notice.older ?? [])];
   let did = 0;
-  try {
-    const seen = notice.seen ?? notice.ts;
-    const { messages = [] } = await slack("conversations.replies", { channel: SLACK_CHANNEL!, ts: notice.ts, oldest: seen, limit: "50" });
-    const say = (text: string) => slack("chat.postMessage", { channel: SLACK_CHANNEL!, thread_ts: notice.ts!, text }, true).catch(() => {});
-    for (const m of messages.filter((x) => Number(x.ts) > Number(seen) && x.user === SLACK_USER && !x.bot_id && x.text?.trim())) {
-      const text = slackText(m.text!);
-      notice.seen = m.ts;
-      const word = text.toLowerCase().replace(/[`*_.!\s]+/g, "");
-      const on = text.match(/^#?(\d+)[\s:,-]+([\s\S]+)$/);
-      if (word === "wake") { did++; log("asked to wake in Slack"); await say("Passing now."); }
-      else if (word === "status") await say(statusLine());
-      else if (on) {
-        const said = answerIssue(Number(on[1]), on[2].trim());
-        did++;
-        log(`#${on[1]}: answered in the sleep notice's thread; ${said}`);
-        await say(`Got it: ${said}.`);
-      } else await say("Here I read `#<n> <your answer>`, `#<n> done`, `wake` and `status`. A question the loop asked has its own thread: answer it there.");
+  for (const thread of threads) {
+    try {
+      const { messages = [] } = await slack("conversations.replies", { channel: SLACK_CHANNEL!, ts: thread.ts, oldest: thread.seen, limit: "50" });
+      const say = (text: string) => slack("chat.postMessage", { channel: SLACK_CHANNEL!, thread_ts: thread.ts, text }, true).catch(() => {});
+      for (const m of messages.filter((x) => Number(x.ts) > Number(thread.seen) && x.user === SLACK_USER && !x.bot_id && x.text?.trim())) {
+        const text = slackText(m.text!);
+        thread.seen = m.ts;
+        const word = text.toLowerCase().replace(/[`*_.!\s]+/g, "");
+        const on = text.match(/^#?(\d+)[\s:,-]+([\s\S]+)$/);
+        if (word === "wake") { did++; log("asked to wake in Slack"); await say("Passing now."); }
+        else if (word === "status") await say(statusLine());
+        else if (on) {
+          const said = answerIssue(Number(on[1]), on[2].trim());
+          did++;
+          log(`#${on[1]}: answered in the sleep notice's thread; ${said}`);
+          await say(`Got it: ${said}.`);
+        } else await say("Here I read `#<n> <your answer>`, `#<n> done`, `wake` and `status`. A question the loop asked has its own thread: answer it there.");
+      }
+    } catch (error) {
+      log(`Slack replies to the sleep notice skipped: ${String(error).slice(0, 200)}`);
     }
-  } catch (error) {
-    log(`Slack replies to the sleep notice skipped: ${String(error).slice(0, 200)}`);
   }
+  if (current) notice.seen = current.seen;
   writeNotice(notice);
   return did;
 }
