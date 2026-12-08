@@ -10,6 +10,9 @@
 //   npm run agents -- --epic=1,2      only these epics: their planning,
 //                                     tickets, conflicts with main and PR;
 //                                     exits once every one is closed
+//   npm run agents -- --version=v1.1  only the epics labelled `version:v1.1`,
+//                                     those added later and its suites epic
+//                                     included; exits once every one is closed
 //   npm run agents -- --tickets=3,4   only these tickets; exits once none is
 //                                     left to build (landed, in a PR, or
 //                                     handed to a person). Both flags
@@ -178,12 +181,12 @@ const ONCE = process.argv.includes("--once");
 const DRY_RUN = process.argv.includes("--dry-run");
 const JSON_OUT = process.argv.includes("--json");
 const PLANNING = !process.argv.includes("--no-planning");
-// A scoped run (--epic=1,2, --tickets=3,4 and/or --area=mobile,crm;
+// A scoped run (--epic=1,2, --version=v1.1, --tickets=3,4 and/or --area=mobile,crm;
 // `--epic 1,2` works too) works only on what it names. An epic in scope brings everything under it:
 // its planning, its tickets, its conflicts with main, its PR and its check.
 // A ticket in scope is built, and nothing else. Triage is off: new issues are
 // out of scope by definition. Fast mode's unblocking keeps to the scope too.
-// An --epic/--tickets run exits once nothing in scope is left (scopeLeft);
+// An --epic/--version/--tickets run exits once nothing in scope is left (scopeLeft);
 // one with --area runs on, since new epics and tickets keep arriving in an area.
 function flagValues(names: string[]): string[] | undefined {
   const argv = process.argv.slice(2);
@@ -218,11 +221,42 @@ const SCOPE_AREAS = (() => {
   }
   return new Set(values.map((v) => v.replace(/^area:/, "")));
 })();
-const SCOPED = Boolean(SCOPE_EPICS || SCOPE_TICKETS || SCOPE_AREAS);
+// Versions as on the epics' `version:*` label, with or without the prefix.
+// A version in scope is its epics, read again on every pass: one labelled
+// after the loop started is in, and so is the suites epic the loop files.
+const SCOPE_VERSIONS = (() => {
+  const values = flagValues(["--version", "--versions"]);
+  if (!values) return undefined;
+  if (!values.length) {
+    console.error("[agents] --version takes version names, comma-separated, as on the epics' `version:*` label: --version=v1.1");
+    process.exit(1);
+  }
+  return new Set(values.map((v) => v.replace(/^version:/, "")));
+})();
+type VersionEpic = { number: number; labels: { name: string }[] };
+let versionEpicsCache: VersionEpic[] | undefined; // cleared at each pass; kept when GitHub can't be asked
+function versionEpics(): VersionEpic[] {
+  if (!SCOPE_VERSIONS) return [];
+  if (versionEpicsCache) return versionEpicsCache;
+  const found = new Map<number, VersionEpic>();
+  for (const v of SCOPE_VERSIONS) {
+    for (const e of ghJson<VersionEpic[]>("issue", "list", "--state", "open", "--label", LABEL.epic, "--label", `version:${v}`, "--json", "number,labels", "--limit", "200"))
+      found.set(e.number, e);
+  }
+  return (versionEpicsCache = [...found.values()]);
+}
+let versionEpicsKnown = new Set<number>();
+function inScopeVersion(n: number): boolean {
+  if (!SCOPE_VERSIONS) return false;
+  try { versionEpicsKnown = new Set(versionEpics().map((e) => e.number)); } catch { /* gh down: what was last known */ }
+  return versionEpicsKnown.has(n);
+}
+const SCOPED = Boolean(SCOPE_EPICS || SCOPE_TICKETS || SCOPE_AREAS || SCOPE_VERSIONS);
 // Runs until its named epics and tickets are done; an area never is.
 const SCOPE_ENDS = SCOPED && !SCOPE_AREAS;
 const SCOPE_LABEL = [
   SCOPE_AREAS && `area ${[...SCOPE_AREAS].join(", ")}`,
+  SCOPE_VERSIONS && `version ${[...SCOPE_VERSIONS].join(", ")}`,
   SCOPE_EPICS && `epic ${[...SCOPE_EPICS].map((n) => `#${n}`).join(", ")}`,
   SCOPE_TICKETS && `ticket ${[...SCOPE_TICKETS].map((n) => `#${n}`).join(", ")}`,
 ].filter(Boolean).join("; ");
@@ -232,7 +266,7 @@ const areaInScope = (areas: string[]) => Boolean(SCOPE_AREAS) &&
   (areas.length ? areas.some((a) => [...SCOPE_AREAS!].some((s) => a === s || a.startsWith(`${s}:`))) : SCOPE_AREAS!.has("none"));
 // Epic-level work (planning, the PR and its check, conflicts with main).
 const epicInScope = (epic: { number: number; areas: string[] } | undefined) =>
-  !SCOPED || (epic !== undefined && (Boolean(SCOPE_EPICS?.has(epic.number)) || areaInScope(epic.areas)));
+  !SCOPED || (epic !== undefined && (Boolean(SCOPE_EPICS?.has(epic.number)) || inScopeVersion(epic.number) || areaInScope(epic.areas)));
 // An issue: named itself, under an epic in scope, or outside epics with an area in scope.
 const inScope = (n: number, epic: Epic | undefined, labels: { name: string }[]) =>
   !SCOPED || Boolean(SCOPE_TICKETS?.has(n)) || (epic ? epicInScope(epic) : areaInScope(areasOf(labels)));
@@ -920,7 +954,7 @@ function writeStatus(state: LoopState, minutes?: number) {
       until: minutes ? new Date(Date.now() + minutes * 60_000).toISOString() : undefined,
       lastPassAt,
       mode: MODE,
-      scope: SCOPED ? { epics: [...(SCOPE_EPICS ?? [])], tickets: [...(SCOPE_TICKETS ?? [])], areas: [...(SCOPE_AREAS ?? [])] } : undefined,
+      scope: SCOPED ? { epics: [...new Set([...(SCOPE_EPICS ?? []), ...versionEpicsKnown])], tickets: [...(SCOPE_TICKETS ?? [])], areas: [...(SCOPE_AREAS ?? [])] } : undefined,
       building: [...inFlight].map((t) => t.number),
       checking: [...checking.keys()],
       unstarted,
@@ -938,6 +972,7 @@ async function pass(): Promise<number> {
     throw new Error(`usage limit: ${reason}`);
   }
   epicCache.clear();
+  versionEpicsCache = undefined;
   suitesEpicsCache = undefined;
   epicBlockedCache.clear();
   lastPassAt = new Date().toISOString();
@@ -2854,6 +2889,15 @@ function scopeNotes(): string[] {
         notes.push(`no open epic is labelled \`area:${a}\` (a typo? see docs/agents/team.md): only tickets outside epics with that label would run`);
     }
   }
+  if (SCOPE_VERSIONS) {
+    try {
+      const epics = versionEpics();
+      for (const v of SCOPE_VERSIONS) {
+        const mine = epics.filter((e) => e.labels.some((l) => l.name === `version:${v}`));
+        if (!mine.length) notes.push(`no open epic is labelled \`version:${v}\` (a typo?)`);
+      }
+    } catch { notes.push("the version's epics couldn't be read from GitHub"); }
+  }
   for (const n of SCOPE_EPICS ?? []) {
     try {
       const e = viewScoped(n);
@@ -2889,6 +2933,10 @@ function scopeNotes(): string[] {
 // was handed to a person is done for this run.
 function scopeLeft(): string[] {
   const left: string[] = [];
+  if (SCOPE_VERSIONS) {
+    versionEpicsCache = undefined; // asked after the pass: what closed in it is gone
+    for (const e of versionEpics()) if (!e.labels.some((l) => l.name === LABEL.manual)) left.push(`epic #${e.number}`);
+  }
   for (const n of SCOPE_EPICS ?? []) {
     try {
       const e = viewScoped(n);
@@ -2938,7 +2986,7 @@ function dryRun() {
     .map(({ i, epic }) => item(i.number, i.title, `resolve ${epic.branch}'s merge with main (epic #${epic.number})`));
   const followUp = fastOn ? followUpCandidates().filter((i) => !off(`follow#${i.number}`)).map((i) => item(i.number, i.title, "follow up your comment")) : [];
   const specs = fastOn ? specCandidates().map((s) => item(s.number, s.title, "approve the spec, or ask you")) : [];
-  const scope = SCOPED ? { epics: [...(SCOPE_EPICS ?? [])], tickets: [...(SCOPE_TICKETS ?? [])], areas: [...(SCOPE_AREAS ?? [])], notes: scopeNotes(), left: scopeLeft() } : null;
+  const scope = SCOPED ? { epics: [...new Set([...(SCOPE_EPICS ?? []), ...versionEpicsKnown])], tickets: [...(SCOPE_TICKETS ?? [])], areas: [...(SCOPE_AREAS ?? [])], notes: scopeNotes(), left: scopeLeft() } : null;
   const result = {
     loop: live.pid ? { pid: live.pid, state: live.state, until: live.until, lastPassAt: live.lastPassAt, building: live.building ?? [], checking: live.checking ?? [], unstarted: live.unstarted } : null,
     freeSlots: Math.max(free, 0),
