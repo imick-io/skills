@@ -789,57 +789,95 @@ function writeNotice(notice: Notice) {
   try { writeFileSync(NOTICE_FILE, JSON.stringify(notice)); } catch { /* best effort: the notice is sent again */ }
 }
 
-// What waits on a person, in scope: the open `ready-for-human` issues with
-// how many issues each holds back, and the verified PRs that are theirs to
-// merge (a version's PR to main always; an epic's outside fast mode).
-type Waits = { n: number; title: string; holds: number; step: boolean };
-function waitingOnYou(): { issues: Waits[]; merges: { n: number; title: string }[] } {
-  const open = ghJson<{ number: number; title: string; labels: { name: string }[]; milestone: { title: string } | null }[]>(
-    "issue", "list", "--state", "open", "--label", LABEL.human, "--json", "number,title,labels,milestone", "--limit", "60")
+// What waits on a person, in scope, as moves: for each open
+// `ready-for-human` issue, what is asked, what closing it frees, and the
+// reply that does it. Then the verified PRs that are theirs to merge (a
+// version's PR to main always; an epic's outside fast mode).
+type Move = { n: number; title: string; frees: number; step: boolean; suite: boolean; asks?: string; freed: { number: number; title: string }[]; epic?: { number: number; title: string } };
+const NEEDS = /(?:\*\*(?:Needs you|What I need from you):?\*\*:?|Question for @[\w-]+:)\s*([^\n]+)/i;
+const short = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text);
+function waitingOnYou(): { moves: Move[]; merges: { n: number; title: string }[] } {
+  const open = ghJson<{ number: number; title: string; body: string; labels: { name: string }[]; comments: { body: string }[]; milestone: { title: string } | null }[]>(
+    "issue", "list", "--state", "open", "--label", LABEL.human, "--json", "number,title,body,labels,comments,milestone", "--limit", "60")
     .filter((i) => !i.labels.some((l) => l.name === LABEL.backlog) && inScope(i.number, epicFor(i.milestone?.title), i.labels));
-  const issues = open.map((i) => {
-    let holds = 0;
-    try { holds = Number(gh("api", `repos/${repo}/issues/${i.number}`, "--jq", ".issue_dependencies_summary.blocking // 0")) || 0; } catch { /* shown without the count */ }
-    return { n: i.number, title: i.title, holds, step: i.labels.some((l) => l.name === LABEL.humanStep) };
-  }).sort((a, b) => b.holds - a.holds || Number(a.step) - Number(b.step) || a.n - b.n);
+  const moves = open.map((i): Move => {
+    let frees = 0;
+    try { frees = Number(gh("api", `repos/${repo}/issues/${i.number}`, "--jq", ".issue_dependencies_summary.total_blocking // 0")) || 0; } catch { /* shown without the count */ }
+    // The newest wording of the ask: the last comment that states it, else the body.
+    const asks = [...i.comments.map((c) => c.body).reverse(), i.body].map((t) => t.match(NEEDS)?.[1]).find(Boolean);
+    const epic = epicFor(i.milestone?.title);
+    return { n: i.number, title: i.title, frees, asks: asks?.replace(/\s+/g, " ").trim(), freed: [],
+      step: i.labels.some((l) => l.name === LABEL.humanStep), suite: i.labels.some((l) => l.name === LABEL.suiteRun),
+      epic: epic && { number: epic.number, title: epic.title } };
+  }).sort((a, b) => b.frees - a.frees || Number(a.step) - Number(b.step) || a.n - b.n);
   const merges = SCOPED ? [] : ghJson<{ number: number; title: string; headRefName: string; statusCheckRollup: { context?: string; state?: string }[] | null }[]>(
     "pr", "list", "--state", "open", "--json", "number,title,headRefName,statusCheckRollup", "--limit", "50")
     .filter((p) => (p.headRefName.startsWith("version/") || (p.headRefName.startsWith("epic/") && MODE === "normal"))
       && (p.statusCheckRollup ?? []).some((c) => c.context === "verify-epic" && c.state === "SUCCESS"))
     .map((p) => ({ n: p.number, title: p.title }));
-  return { issues, merges };
+  return { moves, merges };
+}
+
+// One move, as three lines: what is asked, what it frees, what to reply.
+// Without the bot there is no thread to reply in: the move is made on GitHub.
+function moveLines(m: Move, rank: number, replies: boolean): string[] {
+  const lines = [`*${rank}. <${issueUrl(m.n)}|#${m.n}> ${short(m.title, 90)}*`];
+  if (m.asks) lines.push(`    Asked: ${short(m.asks, 240)}`);
+  const named = m.freed.slice(0, 3).map((f) => `#${f.number} ${short(f.title, 50)}`);
+  const more = m.frees - named.length;
+  const frees = [...named, ...(named.length && more > 0 ? [`${more} more behind ${named.length > 1 ? "them" : "it"}`] : [])];
+  if (!named.length && m.frees) frees.push(`${m.frees} ticket(s)`);
+  if (m.epic) frees.push(`epic #${m.epic.number} ${short(m.epic.title, 50)}, whose PR opens only once this is closed`);
+  lines.push(`    Frees: ${frees.length ? frees.join("; ") : "only itself"}`);
+  lines.push(`    To unblock: ${replies
+    ? (m.suite ? `reply \`#${m.n} run\` (the loop runs it, however long it takes) or \`#${m.n} skip\``
+      : m.step ? `do the step, then reply \`#${m.n} done\``
+      : `reply \`#${m.n} <your answer>\`; an agent goes on from it`)
+    : (m.suite ? `on the issue, swap \`${LABEL.human}\` for \`${LABEL.build}\` to have the loop run it, or close it as not planned`
+      : m.step ? "do the step, then close the issue"
+      : "answer in a comment on the issue")}`);
+  return lines;
 }
 
 async function sleepNotice() {
   if (!SLEEP_NOTICE || DRY_RUN || !(TWO_WAY || ALERTS)) return;
   try {
-    const { issues, merges } = waitingOnYou();
-    const key = [...issues.map((i) => `#${i.n}`), ...merges.map((m) => `pr${m.n}`)].join(",");
+    const { moves, merges } = waitingOnYou();
+    const key = [...moves.map((i) => `#${i.n}`), ...merges.map((m) => `pr${m.n}`)].join(",");
     const last = readNotice();
     if (last && last.key === key && Date.now() - Date.parse(last.at) < NOTICE_REPEAT_HOURS * 3_600_000) return;
-    // A step of yours that holds nothing is not why the loop sleeps: counted, not listed.
-    const listed = issues.filter((i) => i.holds || !i.step);
-    const quiet = issues.length - listed.length;
-    const backedOff = [...strikes.values()].filter((v) => v.until > Date.now()).length;
-    const lines = [`The loop is asleep: nothing it may do. It looks again in ${IDLE_MINUTES} min, or when something changes on GitHub.`];
-    if (listed.length) {
-      lines.push("*Waiting on you*, most held up first:");
-      for (const i of listed.slice(0, NOTICE_SHOWN))
-        lines.push(`• <${issueUrl(i.n)}|#${i.n}> ${i.title}${i.holds ? ` (holds ${i.holds})` : ""}${i.step ? " [your step]" : ""}`);
-      if (listed.length > NOTICE_SHOWN) lines.push(`…and ${listed.length - NOTICE_SHOWN} more.`);
+    // A step of yours that frees nothing is not why the loop sleeps: counted, not listed.
+    const listed = moves.filter((m) => m.frees || m.epic || !m.step);
+    const shown = listed.slice(0, NOTICE_SHOWN);
+    for (const m of shown) {
+      if (!m.frees) continue;
+      try { m.freed = ghJson<{ number: number; title: string; state: string }[]>("api", `repos/${repo}/issues/${m.n}/dependencies/blocking`).filter((f) => f.state === "open"); } catch { /* the count stands in */ }
     }
-    for (const m of merges) lines.push(`• Verified, yours to merge: <https://github.com/${repo}/pull/${m.n}|PR #${m.n}> ${m.title}`);
-    if (!listed.length && !merges.length) lines.push("Nothing waits on you: the queue is empty. Brief the next epic to give the agents work.");
-    if (quiet) lines.push(`${quiet} step(s) of yours hold nothing back yet.`);
-    if (backedOff) lines.push(`${backedOff} job(s) keep failing and are backed off: \`/why-sleeping\` says which.`);
-    if (TWO_WAY) lines.push("Reply in this thread: `#<n> <your answer>` goes on that issue and an agent goes on from it; `#<n> done` closes a step of yours; `wake` passes now; `status` says what the loop is doing.");
-    const text = lines.join("\n");
+    const quiet = moves.length - listed.length;
+    const backedOff = [...strikes.values()].filter((v) => v.until > Date.now()).length;
+    const count = listed.length + merges.length;
+    const build = (replies: boolean) => {
+      const lines = [count
+        ? `The loop is asleep: it has nothing it may do. ${count === 1 ? "One move of yours restarts it" : `${count} moves of yours restart it, the one that frees the most first`}:`
+        : "The loop is asleep, and nothing waits on you: the queue is empty. Brief the next epic (`/brief <n>`) to give the agents work."];
+      shown.forEach((m, i) => lines.push("", ...moveLines(m, i + 1, replies)));
+      merges.forEach((m, i) => lines.push("", `*${shown.length + i + 1}. <https://github.com/${repo}/pull/${m.n}|PR #${m.n}> ${short(m.title, 90)}*`,
+        "    Verified and ready.", "    To unblock: merge it on GitHub; the loop goes on from the merge."));
+      if (listed.length > NOTICE_SHOWN) lines.push("", `…and ${listed.length - NOTICE_SHOWN} more that free less.`);
+      const foot: string[] = [];
+      if (quiet) foot.push(`${quiet} step(s) of yours free nothing yet and aren't listed.`);
+      if (backedOff) foot.push(`${backedOff} job(s) keep failing and are backed off: \`/why-sleeping\` says which.`);
+      foot.push(replies
+        ? `Reply in this thread. Also: \`wake\` starts a pass now, \`status\` says what the loop is doing. Without a reply it looks again in ${IDLE_MINUTES} min, or when something changes on GitHub.`
+        : `The loop looks again in ${IDLE_MINUTES} min, or when something changes on GitHub.`);
+      return [...lines, "", foot.join(" ")].join("\n");
+    };
     let ts: string | undefined;
     if (TWO_WAY) {
-      try { ts = (await slack("chat.postMessage", { channel: SLACK_CHANNEL!, text: `[${repo}] <@${SLACK_USER}> ${text}` }, true)).ts; }
+      try { ts = (await slack("chat.postMessage", { channel: SLACK_CHANNEL!, text: `[${repo}] <@${SLACK_USER}> ${build(true)}` }, true)).ts; }
       catch (error) { log(`two-way Slack failed (${String(error).slice(0, 200)}); sleep notice sent through the alerts webhook instead`); }
     }
-    if (!ts) await webhook(`${MENTION}${text}`);
+    if (!ts) await webhook(`${MENTION}${build(false)}`);
     writeNotice({ key, at: new Date().toISOString(), ts, seen: ts });
     log(`sleep notice sent: ${listed.length} waiting on you${merges.length ? `, ${merges.length} to merge` : ""}`);
   } catch (error) {
