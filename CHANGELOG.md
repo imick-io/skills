@@ -1,5 +1,58 @@
 # imick-skills
 
+## 1.33.0
+
+### Minor Changes
+
+- [#140](https://github.com/imick-io/skills/pull/140) [`5d6c1c9`](https://github.com/imick-io/skills/commit/5d6c1c96cabfa400fd6d4a66cae24a4e0ed10746) Thanks [@imick-io](https://github.com/imick-io)! - **Local CI: the loop can run your CI itself instead of waiting on GitHub Actions.** Set `AGENTS_CI` in `.sandcastle/.env` to one command that runs what your CI workflow runs (lint, types, unit and integration tests), and for epics the loop takes CI over:
+  
+  - **One run per finished epic, on your machine.** When an epic's last ticket lands, the loop runs the command in a sandbox on the epic's head commit and posts the result on the PR as the `ci-local` status. The whole output is kept in `.sandcastle/logs/ci-<epic>-<sha>.log`.
+  - **Green**: the epic is verified, then merged or handed to you as its mode says.
+  - **Red** (or past `AGENTS_CI_MAX_MINUTES`, 60 by default): a bug is filed under the epic with the command and its last lines, an agent fixes it, and the command runs on the new head. The epic isn't verified on a red head. A ticket closed because the failure didn't reproduce gets one more run on the same commit; red again, you are asked.
+  - **GitHub Actions stays off the epic branches**: every push the loop makes there says `[skip ci]`, so no workflow starts and no minutes are billed. A version's PR to `main` and a ticket's own PR run your workflows as before, and so do deploy and image jobs.
+  - **The verify step no longer runs test suites**, with or without local CI: its prompt now says the suites are CI's and its part is the running app. On one epic, verification took about 100 minutes, most of it integration suites CI had already passed on the same commit.
+  
+  Unset, nothing changes: CI runs on GitHub, batched as before.
+  
+  **Before you turn it on:**
+  
+  - The command must pass in the sandbox: it runs after `.sandcastle/sandbox-setup.sh`, with `.sandcastle/sandbox-env` sourced. Try it on `main` first.
+  - It runs on your machine, as one more sandbox, for as long as your CI takes.
+  - If `main` requires an Actions check, an epic PR into `main` can't merge without it. Local CI fits `AGENTS_SUITES=version`, where epics merge into the version branch and Actions runs once on the version's PR to `main`; otherwise drop the requirement.
+  
+  **Existing setups:** `/update-imick-skills` brings over `.sandcastle/main.mts`, `verify-prompt.md` and `.env.example`. Add `AGENTS_CI=<command>` to `.sandcastle/.env` and restart the loop.
+
+- [#139](https://github.com/imick-io/skills/pull/139) [`b61ffb4`](https://github.com/imick-io/skills/commit/b61ffb4438c418e6a07b315fa6ce4af55f4287e5) Thanks [@imick-io](https://github.com/imick-io)! - **Run the loop on a version: `npm run agents -- --version=v1.1`.** It works only on the epics labelled `version:v1.1`, and exits once every one is closed. Before, a version meant listing its epics by number with `--epic=`, and an epic added to the version later, or the suites epic the loop files itself, was left out until you restarted with a longer list. The version's epics are read again on every pass, so both are picked up. A name no open epic carries is said at the start and in `--dry-run`. It combines with `--epic`, `--tickets` and `--area`, and works with `agents:awake` too.
+  
+  **Existing setups:** `/update-imick-skills` brings over the loop's `main.mts`. Restart the loop.
+
+- [#137](https://github.com/imick-io/skills/pull/137) [`442b5a7`](https://github.com/imick-io/skills/commit/442b5a7cc713fd2011fba79841230e8c662a1781) Thanks [@imick-io](https://github.com/imick-io)! - **Answer the loop from Slack.** With a Slack bot token, the loop's questions are posted by the bot, and your reply in a question's thread is your answer. The loop copies it onto the issue as your comment and an agent goes on from it, so a question asked at night no longer holds its epic until you are back at a terminal.
+  
+  - **Every mode.** In normal mode, a ticket an agent hands back to you is now asked in Slack too, with the agent's "Needs you" line, and your answer is applied by an agent. Before, a hand-back in normal mode reached Slack not at all, and an answer waited for you to relabel the ticket.
+  - **Long suites are asked, not parked.** A Run ticket over `AGENTS_SUITE_MAX_MINUTES` is asked in Slack: reply `run` and the loop runs it however long it takes, `skip` and it is closed as not planned.
+  - **Only your replies count** (`SLACK_USER_ID`): a reply can start a build. The loop reads the threads every `AGENTS_POLL_MINUTES`, so it needs no public address. Questions stay open for 14 days.
+  - Without the bot token nothing changes: questions go out through the alerts webhook, one way.
+  
+  **Existing setups.** `/update-imick-skills` brings over `.sandcastle/main.mts` and `.env.example`. Then, to turn it on:
+  
+  1. Create a Slack app at https://api.slack.com/apps (From scratch) with the bot scopes `chat:write` and `channels:history` (`groups:history` for a private channel), and install it to your workspace.
+  2. Invite it to the channel the questions go to: `/invite @<app>`.
+  3. In `.sandcastle/.env`: `SLACK_BOT_TOKEN=xoxb-…`, `SLACK_CHANNEL_ID=<the channel's ID>`, and `SLACK_USER_ID` if it isn't set yet.
+  4. Restart the loop.
+
+### Patch Changes
+
+- [#138](https://github.com/imick-io/skills/pull/138) [`340b6a1`](https://github.com/imick-io/skills/commit/340b6a17748fb85dcbeb0e135217d5dc8a00c914) Thanks [@imick-io](https://github.com/imick-io)! - **Four ways an epic stalled with nothing wrong in it.** From one night of a loop building a version, where a person had to step in each time:
+  
+  - **No more "CI is red" ticket for the loop's own gate.** On a verified epic PR whose only red check was `epic-gate`, the loop filed a bug to "fix CI". No job had failed: the gate was red because that ticket was open, and it stayed open because no commit could turn the gate green. The loop now leaves `epic-gate` and `verify-epic` out of what counts as CI, waits for the gate to be evaluated, and asks you once when it is still red after 30 minutes, with the gate's reason. `/why-sleeping` no longer lists such a PR as "fix the failing checks", and no longer says a PR is "being verified" when no loop is running.
+  - **An epic held only by your steps is said.** When every ticket left open in a built epic's milestone is a `human-step`, the loop tells you in Slack which steps hold its PR, once. `/to-tickets` now puts a step that can only be done after the epic ships (on the deployed app, say) in the go-live epic's milestone, or in none.
+  - **A checkout left on an epic branch no longer fails every pass.** Git gives a branch to one worktree, so `git worktree add` failed while the main checkout sat on the epic's branch. A clean checkout with nothing unpushed is detached at the same commit, with a line in the log; otherwise the error says what to commit or push.
+  - **An approved spec whose tickets exist isn't cut twice.** The ticket-cutting agent first lists the milestone's tickets and cuts only the slices that have none. `/product-design` closes its UI spec after cutting the tickets.
+  
+  **Existing setups:** `/update-imick-skills` brings over the loop's `main.mts` and the skills. Restart the loop.
+
+- [#142](https://github.com/imick-io/skills/pull/142) [`b12a176`](https://github.com/imick-io/skills/commit/b12a176d0a0be3c50319f7a5aa082b81c7ee6170) Thanks [@imick-io](https://github.com/imick-io)! - **`/update-imick-skills` walks you through a release's setup steps instead of only listing their first line.** For a release that asks for something outside the repo (the Slack app for answering the loop from Slack, say), the update now reads the numbered steps under "Existing setups", offers to take you through them one at a time, and names the keys to add to your own `.sandcastle/.env`. A key you choose to bring into `.env.example` now arrives with the comment above it, which says what it is for and how to get its value.
+
 ## 1.32.0
 
 ### Minor Changes
