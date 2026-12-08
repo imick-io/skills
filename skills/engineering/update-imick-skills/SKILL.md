@@ -48,7 +48,7 @@ Save the plan to a file and run `update apply <plan.json> --skills <chosen,new,s
 - **`conflicts`**: files where the three-way merge left markers (`<<<<<<< project`). Resolve each by hand: keep the project's customization and take the template's change, as a careful maintainer would; then re-read the file top to bottom. The loop's `main.mts` must stay valid TypeScript: `node --check` won't parse `.mts` with types, so run the project's typecheck if it covers `.sandcastle/`, else read carefully.
 - **`manual`**: things the script couldn't do; do them or list them.
 - **`imageRebuild`**: the Dockerfile changed. Offer `npx sandcastle docker build-image`; run it only on a yes (it takes minutes and needs Docker).
-- **`steps`**: the changelog's manual steps; tick off what `done` covers and list the rest for the person.
+- **`steps`**: the changelog's manual steps; tick off what `done` covers and list the rest for the person. A step that sets up something outside the repo (a Slack app, an account, a token) is the person's to do: offer to walk them through it now with the `wizard` skill, one step at a time, and name the keys that go in their own `.sandcastle/.env` (the script only writes `.env.example`). They paste each value themselves; never ask for or handle one.
 
 ## 4. Land
 
