@@ -299,11 +299,12 @@ const plan = () => {
     for (const r of rows(read(join(next, LABELS_TEMPLATE)))) if (!ours.has(r.role)) labels.push({ role: r.role, label: r.label, line: r.line });
   }
 
-  // Changelog: the entries between the installed version and the target, with their "Existing ..." steps.
+  // Changelog: the entries between the installed version and the target, with their "Existing ..." steps:
+  // the line, and the indented list under it (the numbered steps the person follows).
   const log = read(join(next, "CHANGELOG.md"));
   const sections = log.split(/^## (?=\d)/m).slice(1).map((s) => { const [head, ...body] = s.split("\n"); return { version: head.trim(), body: body.join("\n") }; });
   const between = sections.filter((s) => cmpVer(`v${s.version}`, target) <= 0 && (!installed || cmpVer(`v${s.version}`, installed) > 0));
-  const steps = between.flatMap((s) => [...s.body.matchAll(/(Existing (?:setups|projects)|In a project already running the loop|To add it to a project)[^\n]*/g)].map((m) => ({ version: s.version, step: m[0].trim() })));
+  const steps = between.flatMap((s) => [...s.body.matchAll(/(Existing (?:setups|projects)|In a project already running the loop|To add it to a project)[^\n]*(?:\n(?:[ \t]*\n)?[ \t]+(?:\d+\.|-)[ \t][^\n]*)*/g)].map((m) => ({ version: s.version, step: m[0].trim() })));
 
   json({
     installed, target, layout, skillsDir,
@@ -370,10 +371,16 @@ const apply = (file) => {
       if (!keys.length) continue;
       // A key's line plus the comment lines that continue it (indented `#` lines
       // that introduce no other key), so a two-line note arrives whole.
+      // The comment block right above a key comes with it: it says what the
+      // key is for and how to get its value (a Slack app's scopes, say).
       const all = read(newT).split("\n");
+      const isKey = (l) => /^#?\s*[A-Z_][A-Z0-9_]*=/.test(l);
       const lines = [];
       all.forEach((line, i) => {
         if (!keys.some((k) => line.replace(/^#\s*/, "").startsWith(k + "="))) return;
+        let top = i;
+        while (top > 0 && /^# \S/.test(all[top - 1]) && !isKey(all[top - 1])) top--;
+        lines.push(...all.slice(top, i));
         lines.push(line);
         for (let j = i + 1; j < all.length && /^#\s{2,}/.test(all[j]) && !/^#\s*[A-Z_][A-Z0-9_]*=/.test(all[j]); j++) lines.push(all[j]);
       });
