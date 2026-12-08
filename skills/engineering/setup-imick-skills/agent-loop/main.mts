@@ -152,7 +152,9 @@
 // <sandbox-failure> tag) fails the job, which backs off and is tried again:
 // the ticket isn't handed over for it. AGENTS_MACHINE_MAX caps the sandboxes
 // on the machine across every project's loop, and AGENTS_CHECK is a lint
-// command the loop runs itself on each ticket before it lands.
+// command the loop runs itself on each ticket before it lands. AGENTS_CI is
+// the project's whole CI command: set, the loop runs it on each finished
+// epic instead of GitHub Actions (see AGENTS_CI below).
 //
 // On start, it cleans up after a loop in this folder that died without
 // cleaning up (a crash, a power cut, kill -9): the claims and agent:planning /
@@ -369,6 +371,17 @@ const MACHINE_MAX = Number(process.env.AGENTS_MACHINE_MAX ?? 0);
 // epic's CI run to fail. Red sends the output to one fix run; a check still
 // red after it is said on the issue and the ticket lands. Unset: no check.
 const CHECK = process.env.AGENTS_CHECK?.trim();
+// Local CI: the project's whole CI as one command (what its CI workflow
+// runs: lint, types, unit and integration tests). Set, the loop runs it
+// itself, once, in a sandbox on a finished epic's head commit, and posts the
+// result as the `ci-local` commit status: green lets the epic be verified,
+// red files a bug under the epic with the output. GitHub Actions is kept
+// off the epic branches meanwhile: every push the loop makes there says
+// [skip ci]. Nothing changes for a version's PR to main, or a ticket's own
+// PR: they run the project's workflows as before. Unset: CI runs on GitHub.
+const CI = process.env.AGENTS_CI?.trim();
+const CI_MAX_MINUTES = Number(process.env.AGENTS_CI_MAX_MINUTES ?? 60);
+const CI_CONTEXT = "ci-local";
 // Where a sandbox on a branch runs. "bind" (the default) bind-mounts its
 // worktree; "isolated" copies the repo in and the commits out, mounting
 // nothing of the checkout (isolated-docker.mts): much faster installs on
@@ -921,11 +934,12 @@ function agentWorkLeft(epic: { number: number; milestone: string }, except?: num
 
 // Whether a push to the epic's branch should skip CI: its PR is open (before
 // that, nothing runs on the branch) and more of the epic is still to land.
-const skipsCi = (epic: Epic, except?: number) => epicPrOpen(epic) && agentWorkLeft(epic, except).length > 0;
+// With local CI (AGENTS_CI) every push does: the loop is the one running it.
+const skipsCi = (epic: Epic, except?: number) => Boolean(CI) || (epicPrOpen(epic) && agentWorkLeft(epic, except).length > 0);
 
 function prepareEpic(epic: Epic, { ticketNext = false } = {}): string | undefined {
   const path = epicWorktree(epic);
-  const message = (ticketNext ? epicPrOpen(epic) : skipsCi(epic)) ? ["-m", `Merge ${epic.base} into ${epic.branch} ${SKIP_CI}`] : ["--no-edit"];
+  const message = (CI || (ticketNext ? epicPrOpen(epic) : skipsCi(epic))) ? ["-m", `Merge ${epic.base} into ${epic.branch} ${SKIP_CI}`] : ["--no-edit"];
   if (!tryGit(path, "merge", ...message, "--quiet", `origin/${epic.base}`)) {
     tryGit(path, "merge", "--abort");
     conflictTicket(epic);
@@ -1124,6 +1138,7 @@ function epicOnBranch(branch: string): { number: number; milestone: string } | u
 // building any more and none left for agents: nothing else will push, so an
 // empty commit runs CI once on the whole batch.
 function runCiOnBatches() {
+  if (CI) return; // local CI: the loop runs it on the finished epic, no push needed
   if (!existsSync(WORKTREES)) return;
   for (const block of git(undefined, "worktree", "list", "--porcelain").split("\n\n")) {
     const path = block.match(/^worktree (.+)$/m)?.[1];
@@ -1747,7 +1762,8 @@ async function land(t: Ticket, epicPath?: string): Promise<boolean> {
     // any other ticket of the epic still for agents.
     const building = [...inFlight].some((o) => o !== t && o.epic?.number === t.epic!.number);
     const more = epicPrOpen(t.epic) && (building || agentWorkLeft(t.epic, t.number).length > 0);
-    const message = more ? ["--no-ff", "-m", `Merge ${t.branch} into ${t.epic.branch} ${SKIP_CI}`] : ["--no-edit"];
+    // With local CI the landing is always a merge commit, so the branch's head says [skip ci].
+    const message = CI || more ? ["--no-ff", "-m", `Merge ${t.branch} into ${t.epic.branch} ${SKIP_CI}`] : ["--no-edit"];
     if (!tryGit(epicPath, "merge", ...message, "--quiet", t.branch)) {
       tryGit(epicPath, "merge", "--abort");
       // Built and reviewed work that conflicts only because other tickets
@@ -2077,6 +2093,26 @@ async function verifyEpic(e: { number: number; title: string; body: string; labe
     return 0;
   }
   git(undefined, "fetch", "--quiet", "origin", branch);
+  // Local CI first: verifying a head whose tests are red is a run wasted.
+  if (CI) {
+    const ci = commitStatus(pr.headRefOid, CI_CONTEXT);
+    const fresh = Date.now() - Date.parse(ci.updatedAt) < (CI_MAX_MINUTES + 15) * 60_000;
+    if (ci.state === "pending" && fresh) return 0; // running, here or in another loop
+    if (ci.state === "failure") {
+      // Its ticket holds the epic until a fix moves the head. One closed with
+      // no new commit (the failure didn't reproduce) gets a second run; red
+      // again, it is asked of you in localCi.
+      const tickets = ghJson<{ state: string }[]>("issue", "list", "--state", "all", "--search", `in:title "${ciRedTitle(e.number, pr)}"`, "--json", "state");
+      if (tickets.some((t) => t.state === "OPEN") || ciRetried.has(pr.headRefOid)) return 0;
+      if (tickets.length) ciRetried.add(pr.headRefOid);
+    }
+    if (ci.state !== "success") {
+      gh("api", `repos/${repo}/statuses/${pr.headRefOid}`, "-f", "state=pending", "-f", `context=${CI_CONTEXT}`, "-f", `description=Running (agent loop on ${hostname()})`);
+      log(`running CI locally for epic #${e.number} (PR #${pr.number} at ${pr.headRefOid.slice(0, 7)}): \`${CI}\``);
+      checking.set(e.number, background(`Local CI of epic #${e.number}`, () => localCi(e, pr!, branch, milestone), () => checking.delete(e.number)));
+      return 1;
+    }
+  }
   const status = verifyStatus(pr.headRefOid);
   let verified = status.state;
   // A check that failed on nothing but a person's call: the call closing as
@@ -2109,6 +2145,58 @@ async function verifyEpic(e: { number: number; title: string; body: string; labe
   // other epics keep building while it runs.
   checking.set(e.number, background(`Checking epic #${e.number}`, () => check(e.number, pr!, verifyBranch), () => checking.delete(e.number)));
   return 1;
+}
+
+// AGENTS_CI: the project's CI command, run in a sandbox on the epic's head.
+// The whole output is kept in .sandcastle/logs; its last lines go on the bug
+// a red run files. A sandbox that can't run it at all is not a red run: the
+// status stays pending, goes stale, and the next pass tries again.
+const ciRetried = new Set<string>(); // heads whose red run got its second chance
+const ciRedTitle = (epic: number, pr: { number: number; headRefOid: string }) => `CI is red on epic #${epic}'s PR #${pr.number} at ${pr.headRefOid.slice(0, 7)}`;
+async function localCi(e: { number: number; labels: { name: string }[] }, pr: { number: number; headRefOid: string }, branch: string, milestone: string) {
+  const sha = pr.headRefOid, short = sha.slice(0, 7);
+  const ciBranch = `agent/ci-${e.number}`;
+  const post = (state: string, description: string) =>
+    gh("api", `repos/${repo}/statuses/${sha}`, "-f", `state=${state}`, "-f", `context=${CI_CONTEXT}`, "-f", `description=${description.slice(0, 140)}`);
+  freeBranch(ciBranch);
+  git(undefined, "branch", "-f", ciBranch, sha);
+  const started = Date.now();
+  let out;
+  try {
+    const box = await sandcastle.createSandbox({ branch: ciBranch, sandbox: container(ciBranch), hooks });
+    try {
+      out = await box.exec(`if [ -f .sandcastle/sandbox-env ]; then . .sandcastle/sandbox-env; fi; timeout ${CI_MAX_MINUTES * 60} sh -c '${CI!.replaceAll("'", `'\\''`)}' 2>&1`);
+    } finally {
+      await box.close();
+    }
+  } finally {
+    freeBranch(ciBranch);
+    tryGit(undefined, "branch", "-D", ciBranch);
+  }
+  const minutes = ((Date.now() - started) / 60_000).toFixed(1);
+  const logPath = `.sandcastle/logs/ci-${e.number}-${short}.log`;
+  try { writeFileSync(logPath, out.stdout); } catch { /* the tail below still says it */ }
+  if (out.exitCode === 0) {
+    post("success", `\`${CI}\` green in ${minutes} min`);
+    log(`epic #${e.number}: local CI green at ${short} in ${minutes} min`);
+    return;
+  }
+  const timedOut = out.exitCode === 124;
+  post("failure", timedOut ? `\`${CI}\` ran past ${CI_MAX_MINUTES} min` : `\`${CI}\` red after ${minutes} min`);
+  const title = ciRedTitle(e.number, pr);
+  const tail = out.stdout.split("\n").slice(-80).join("\n").slice(-6000);
+  const filed = ghJson<{ number: number }[]>("issue", "list", "--state", "all", "--search", `in:title "${title}"`, "--json", "number");
+  if (filed.length) {
+    // The second run at this head: its ticket closed without a fix, and it is red again.
+    await ask(`Local CI is red twice on epic #${e.number}'s PR #${pr.number} at ${short}, and its ticket #${filed[0]!.number} closed without a new commit. The output is in ${logPath}: https://github.com/${repo}/pull/${pr.number}`);
+    return;
+  }
+  const labels = [LABEL.build, ...areasOf(e.labels).map((a) => `area:${a}`)];
+  gh("issue", "create", "--title", title, "--label", labels.join(","), "--milestone", milestone, "--body",
+    `> *This was generated by AI in the agent loop.*\n\nThe loop ran the project's CI command on \`${branch}\` at ${sha}, and it ${timedOut ? `ran past the ${CI_MAX_MINUTES} min limit (\`AGENTS_CI_MAX_MINUTES\`)` : "failed"}, so the epic can't be verified or merged:\n\n` +
+    `- Command: \`${CI}\` (after \`source .sandcastle/sandbox-env\`, when the project has one)\n- Took: ${minutes} min\n\nIts last lines:\n\n\`\`\`\n${tail}\n\`\`\`\n\n` +
+    `Run the failing part of the command, fix the cause on \`${branch}\`, and run that part again; don't skip or loosen a check. When a failure doesn't reproduce, say so and close this: the loop runs the command once more on the same commit. Once this closes with a fix, the loop runs the command on the new head.\n\nPart of #${e.number}.`);
+  log(`epic #${e.number}: local CI ${timedOut ? "timed out" : "red"} at ${short} after ${minutes} min; filed "${title}"`);
 }
 
 async function check(epic: number, pr: { number: number; headRefOid: string }, verifyBranch: string) {
@@ -2419,11 +2507,12 @@ function callsPassed(items: { number: number; title: string; state: string; stat
 }
 
 // The commit's verify-epic status: its state ("" when none) and when it was set.
-function verifyStatus(sha: string): { state: string; updatedAt: string } {
-  const found = gh("api", `repos/${repo}/commits/${sha}/status`, "--jq", '[.statuses[] | select(.context=="verify-epic")][0] // {} | "\\(.state // "") \\(.updated_at // "")"');
+function commitStatus(sha: string, context: string): { state: string; updatedAt: string } {
+  const found = gh("api", `repos/${repo}/commits/${sha}/status`, "--jq", `[.statuses[] | select(.context=="${context}")][0] // {} | "\\(.state // "") \\(.updated_at // "")"`);
   const [state = "", updatedAt = ""] = found.split(" ");
   return { state, updatedAt };
 }
+const verifyStatus = (sha: string) => commitStatus(sha, "verify-epic");
 const verifyState = (sha: string) => verifyStatus(sha).state;
 
 // A new head commit that only changes loop or docs files (AGENTS_VERIFY_SKIP)
