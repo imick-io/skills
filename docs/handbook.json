@@ -42,7 +42,7 @@
     {
       "id": "main",
       "title": "The standard flow, by who acts",
-      "description": "Work comes in two ways. A big idea you type straight into `/scope-decomposer`: no issue needed. An issue a teammate files is labelled by triage: a bug or a small enhancement goes to the agents at once, anything big comes back to `/scope-decomposer`. Each column is who acts: you in a Claude session, the agent loop running unattended, or a GitHub workflow. Dashed arrows are feedback; a dashed box is a step you can skip. `/brand` is one: it settles the look once per product, only if it has screens, and it can run at any point before the first epic that builds screens.",
+      "description": "Work comes in two ways. A big idea you type straight into `/scope-decomposer`: no issue needed. An issue a teammate files is labelled by triage: a bug or a small enhancement goes to the agents at once, anything big comes back to `/scope-decomposer`. Each column is who acts: you in a Claude session, the agent loop running unattended, or a GitHub workflow. Dashed arrows are feedback; a dashed box is a step you can skip. `/product-design` is one: it is only for UX/UI work, an epic whose screens you want to agree before anything is planned. `/brand` is another: it settles the look once per product, only if it has screens, and it can run at any point before the first epic that builds screens.",
       "rows": 14,
       "columns": {
         "youL": 118,
@@ -140,13 +140,14 @@
           "row": 5,
           "lane": "you",
           "cmd": "/product-design",
-          "sub": "the screens, agreed with you",
+          "sub": "UX/UI epics only: the screens",
           "pills": [
             {
               "role": "plan",
               "label": "needs-design"
             }
-          ]
+          ],
+          "optional": true
         },
         "way": {
           "col": "youL",
@@ -643,7 +644,7 @@
     {
       "id": "fast",
       "title": "Fast mode",
-      "description": "The standard flow with fast mode on (`AGENTS_MODE=fast`, or the `fast` label on one epic). The loop takes the steps that waited on you: it approves its own spec, answers what's stuck and merges the verified epic. Scoping, the brief and the look stay yours: `/brand` once for a product with screens, and `/product-design` on each epic you chose to design first. After that you come in only when it asks.",
+      "description": "The standard flow with fast mode on (`AGENTS_MODE=fast`, or the `fast` label on one epic). The loop takes the steps that waited on you: it approves its own spec, answers what's stuck and merges the verified epic. Scoping, the brief and the look stay yours: `/brand` once for a product with screens, and `/product-design`, only for UX/UI work, on each epic you chose to design first. After that you come in only when it asks.",
       "note": "Below `AGENTS_THRESHOLD` (70 by default), it asks you instead of deciding. It always asks before spending money, handling real credentials or personal data, deleting or publishing anything.",
       "rows": 13,
       "columns": {
@@ -681,14 +682,14 @@
           "row": 0,
           "lane": "you",
           "title": "Your idea",
-          "sub": "a product or a big feature"
+          "sub": "typed into /scope-decomposer"
         },
         "filed": {
           "col": "gh",
           "row": 0,
           "lane": "gh",
           "title": "Issue filed",
-          "sub": "by you or a teammate"
+          "sub": "by a teammate, or by you"
         },
         "triage": {
           "col": "gh",
@@ -741,13 +742,14 @@
           "row": 4,
           "lane": "you",
           "cmd": "/product-design",
-          "sub": "epics you design first",
+          "sub": "UX/UI epics you design first",
           "pills": [
             {
               "role": "plan",
               "label": "needs-design"
             }
-          ]
+          ],
+          "optional": true
         },
         "callSpec": {
           "col": "you",
@@ -1250,7 +1252,7 @@
           "row": 0,
           "lane": "gh",
           "title": "Issue filed",
-          "sub": "by you or a teammate"
+          "sub": "by a teammate, or by you"
         },
         "triage": {
           "col": "gh",
@@ -1297,13 +1299,14 @@
           "row": 4,
           "lane": "you",
           "cmd": "/product-design",
-          "sub": "epics you design first",
+          "sub": "UX/UI epics you design first",
           "pills": [
             {
               "role": "plan",
               "label": "needs-design"
             }
-          ]
+          ],
+          "optional": true
         },
         "conflict": {
           "col": "loopL",
@@ -1763,8 +1766,641 @@
       "tab": "Supersonic"
     },
     {
+      "id": "run-ticket",
+      "tab": "/run-ticket",
+      "title": "/run-ticket: one ticket, built here",
+      "description": "The loop's pipeline for one ticket, in your Claude session instead of a sandbox. You type one command; the session claims the ticket, has one subagent build it and a second review it with the loop's own prompts, and lands it the way the loop would. It works under an epic or outside one, and for a bug. It makes one attempt and asks nothing on the way.",
+      "note": "Your checkout never changes branch: the work happens in a worktree. A ticket built this way is indistinguishable from one the loop built.",
+      "rows": 8,
+      "columns": {
+        "you": 140,
+        "sesL": 385,
+        "sesR": 600,
+        "gh": 850
+      },
+      "lanes": [
+        {
+          "name": "You",
+          "sub": "one command, then the result",
+          "x": 0,
+          "width": 260,
+          "tone": "you"
+        },
+        {
+          "name": "This Claude session",
+          "sub": "one subagent per step",
+          "x": 260,
+          "width": 460,
+          "tone": "loop"
+        },
+        {
+          "name": "GitHub",
+          "sub": "the issue and the repo",
+          "x": 720,
+          "width": 260,
+          "tone": "gh"
+        }
+      ],
+      "nodes": {
+        "start": {
+          "col": "you",
+          "row": 0,
+          "lane": "you",
+          "cmd": "/run-ticket 42",
+          "sub": "under an epic, or not"
+        },
+        "ready": {
+          "col": "gh",
+          "row": 0,
+          "lane": "gh",
+          "title": "Ticket ready",
+          "sub": "open, unblocked, unclaimed",
+          "pills": [
+            {
+              "role": "agent",
+              "label": "ready-for-agent"
+            }
+          ]
+        },
+        "check": {
+          "col": "sesL",
+          "row": 1,
+          "lane": "loop",
+          "title": "Checks it can build",
+          "sub": "clean checkout, services up"
+        },
+        "prepare": {
+          "col": "sesL",
+          "row": 2,
+          "lane": "loop",
+          "title": "Claims it, branches",
+          "sub": "a worktree, off the right base"
+        },
+        "build": {
+          "col": "sesL",
+          "row": 3,
+          "lane": "loop",
+          "title": "Builds it",
+          "sub": "a subagent, the loop's prompt"
+        },
+        "review": {
+          "col": "sesL",
+          "row": 4,
+          "lane": "loop",
+          "title": "Reviews it",
+          "sub": "a second subagent"
+        },
+        "handback": {
+          "col": "you",
+          "row": 4,
+          "lane": "you",
+          "title": "Handed back to you",
+          "sub": "the reason, on the issue",
+          "pills": [
+            {
+              "role": "human",
+              "label": "ready-for-human"
+            }
+          ]
+        },
+        "landEpic": {
+          "col": "sesL",
+          "row": 5,
+          "lane": "loop",
+          "title": "Lands on the epic branch",
+          "sub": "merges, pushes, closes it"
+        },
+        "landPR": {
+          "col": "sesR",
+          "row": 5,
+          "lane": "loop",
+          "title": "Opens the PR",
+          "sub": "to main, with Fixes #N",
+          "pills": [
+            {
+              "role": "human",
+              "label": "ready-for-review"
+            }
+          ]
+        },
+        "epicPR": {
+          "col": "gh",
+          "row": 6,
+          "lane": "gh",
+          "title": "The epic's PR opens",
+          "sub": "if it was the last ticket"
+        },
+        "merge": {
+          "col": "you",
+          "row": 7,
+          "lane": "you",
+          "title": "Review & merge",
+          "sub": "/verify-epic first, on an epic"
+        }
+      },
+      "edges": [
+        {
+          "points": [
+            [
+              "start.R",
+              "start.cy"
+            ],
+            [
+              "check.cx-30",
+              "start.cy"
+            ],
+            [
+              "check.cx-30",
+              "check.T"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "ready.L",
+              "ready.cy"
+            ],
+            [
+              "check.cx+30",
+              "ready.cy"
+            ],
+            [
+              "check.cx+30",
+              "check.T"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "check.cx",
+              "check.B"
+            ],
+            [
+              "prepare.cx",
+              "prepare.T"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "prepare.cx",
+              "prepare.B"
+            ],
+            [
+              "build.cx",
+              "build.T"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "build.cx",
+              "build.B"
+            ],
+            [
+              "review.cx",
+              "review.T"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "build.L",
+              "build.cy"
+            ],
+            [
+              "handback.cx",
+              "build.cy"
+            ],
+            [
+              "handback.cx",
+              "handback.T"
+            ]
+          ],
+          "dash": true,
+          "label": "can't build it",
+          "at": [
+            "mid(handback.cx,build.L)",
+            "build.cy"
+          ]
+        },
+        {
+          "points": [
+            [
+              "review.cx",
+              "review.B"
+            ],
+            [
+              "landEpic.cx",
+              "landEpic.T"
+            ]
+          ],
+          "label": "under an epic",
+          "at": [
+            "review.cx",
+            "mid(review.B,landEpic.T)"
+          ]
+        },
+        {
+          "points": [
+            [
+              "review.R",
+              "review.cy"
+            ],
+            [
+              "landPR.cx",
+              "review.cy"
+            ],
+            [
+              "landPR.cx",
+              "landPR.T"
+            ]
+          ],
+          "label": "no epic",
+          "at": [
+            "landPR.cx",
+            "review.cy"
+          ]
+        },
+        {
+          "points": [
+            [
+              "landEpic.cx",
+              "landEpic.B"
+            ],
+            [
+              "landEpic.cx",
+              "epicPR.cy"
+            ],
+            [
+              "epicPR.L",
+              "epicPR.cy"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "landPR.cx",
+              "landPR.B"
+            ],
+            [
+              "landPR.cx",
+              "merge.cy-12"
+            ],
+            [
+              "merge.R",
+              "merge.cy-12"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "epicPR.cx",
+              "epicPR.B"
+            ],
+            [
+              "epicPR.cx",
+              "merge.cy+12"
+            ],
+            [
+              "merge.R",
+              "merge.cy+12"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "run-epic",
+      "tab": "/run-epic",
+      "title": "/run-epic: a whole epic, built here",
+      "description": "The same pipeline for every ticket of one epic, in your Claude session, for an epic labelled `manual` (the loop never touches those). It takes the ready tickets one at a time, oldest first. A ticket it can't build is handed back and the run goes on to the next. When none is left it opens the epic's PR. `/run-design-epic` is this flow with design rounds between the build and the review.",
+      "note": "It runs for hours without asking anything, so the session needs a mode where tool calls don't prompt. It does not verify the epic: run `/verify-epic` on the PR before you merge.",
+      "rows": 10,
+      "columns": {
+        "you": 140,
+        "sesL": 385,
+        "sesR": 600,
+        "gh": 850
+      },
+      "lanes": [
+        {
+          "name": "You",
+          "sub": "one command, then the result",
+          "x": 0,
+          "width": 260,
+          "tone": "you"
+        },
+        {
+          "name": "This Claude session",
+          "sub": "one ticket at a time",
+          "x": 260,
+          "width": 460,
+          "tone": "loop"
+        },
+        {
+          "name": "GitHub",
+          "sub": "the issue and the repo",
+          "x": 720,
+          "width": 260,
+          "tone": "gh"
+        }
+      ],
+      "nodes": {
+        "start": {
+          "col": "you",
+          "row": 0,
+          "lane": "you",
+          "cmd": "/run-epic 12",
+          "sub": "an epic you build yourself",
+          "pills": [
+            {
+              "role": "plan",
+              "label": "manual"
+            }
+          ]
+        },
+        "check": {
+          "col": "sesL",
+          "row": 1,
+          "lane": "loop",
+          "title": "Checks, starts services",
+          "sub": "then says the plan and starts"
+        },
+        "next": {
+          "col": "sesL",
+          "row": 2,
+          "lane": "loop",
+          "title": "Takes the next ticket",
+          "sub": "ready ones, oldest first"
+        },
+        "prepare": {
+          "col": "sesL",
+          "row": 3,
+          "lane": "loop",
+          "title": "Claims it, branches",
+          "sub": "agent/issue-N, in a worktree"
+        },
+        "build": {
+          "col": "sesL",
+          "row": 4,
+          "lane": "loop",
+          "title": "Builds it",
+          "sub": "a subagent, the loop's prompt"
+        },
+        "review": {
+          "col": "sesL",
+          "row": 5,
+          "lane": "loop",
+          "title": "Reviews it",
+          "sub": "a second subagent"
+        },
+        "handback": {
+          "col": "you",
+          "row": 5,
+          "lane": "you",
+          "title": "Handed back to you",
+          "sub": "the reason; the run goes on",
+          "pills": [
+            {
+              "role": "human",
+              "label": "ready-for-human"
+            }
+          ]
+        },
+        "land": {
+          "col": "sesL",
+          "row": 6,
+          "lane": "loop",
+          "title": "Lands on the epic branch",
+          "sub": "merges, pushes, closes it"
+        },
+        "finish": {
+          "col": "sesL",
+          "row": 7,
+          "lane": "loop",
+          "title": "Opens the epic's PR",
+          "sub": "to main, with Closes #epic"
+        },
+        "verify": {
+          "col": "you",
+          "row": 8,
+          "lane": "you",
+          "cmd": "/verify-epic",
+          "sub": "you run it, before merging"
+        },
+        "gate": {
+          "col": "gh",
+          "row": 8,
+          "lane": "gh",
+          "title": "epic-gate turns green",
+          "sub": "closed · no mocks · verified"
+        },
+        "merge": {
+          "col": "you",
+          "row": 9,
+          "lane": "you",
+          "title": "Review & merge",
+          "sub": "the epic PR to main"
+        }
+      },
+      "edges": [
+        {
+          "points": [
+            [
+              "start.R",
+              "start.cy"
+            ],
+            [
+              "check.cx",
+              "start.cy"
+            ],
+            [
+              "check.cx",
+              "check.T"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "check.cx",
+              "check.B"
+            ],
+            [
+              "next.cx",
+              "next.T"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "next.cx",
+              "next.B"
+            ],
+            [
+              "prepare.cx",
+              "prepare.T"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "prepare.cx",
+              "prepare.B"
+            ],
+            [
+              "build.cx",
+              "build.T"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "build.cx",
+              "build.B"
+            ],
+            [
+              "review.cx",
+              "review.T"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "build.L",
+              "build.cy"
+            ],
+            [
+              "handback.cx",
+              "build.cy"
+            ],
+            [
+              "handback.cx",
+              "handback.T"
+            ]
+          ],
+          "dash": true,
+          "label": "can't build it",
+          "at": [
+            "mid(handback.cx,build.L)",
+            "build.cy"
+          ]
+        },
+        {
+          "points": [
+            [
+              "review.cx",
+              "review.B"
+            ],
+            [
+              "land.cx",
+              "land.T"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "land.R",
+              "land.cy"
+            ],
+            [
+              "land.R+70",
+              "land.cy"
+            ],
+            [
+              "land.R+70",
+              "next.cy"
+            ],
+            [
+              "next.R",
+              "next.cy"
+            ]
+          ],
+          "label": "more tickets ready",
+          "at": [
+            "land.R+70",
+            "mid(next.cy,land.cy)"
+          ]
+        },
+        {
+          "points": [
+            [
+              "land.cx",
+              "land.B"
+            ],
+            [
+              "finish.cx",
+              "finish.T"
+            ]
+          ],
+          "label": "none left",
+          "at": [
+            "land.cx",
+            "mid(land.B,finish.T)"
+          ]
+        },
+        {
+          "points": [
+            [
+              "finish.L",
+              "finish.cy"
+            ],
+            [
+              "verify.cx",
+              "finish.cy"
+            ],
+            [
+              "verify.cx",
+              "verify.T"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "verify.R",
+              "verify.cy"
+            ],
+            [
+              "gate.L",
+              "gate.cy"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "gate.cx",
+              "gate.B"
+            ],
+            [
+              "gate.cx",
+              "merge.cy"
+            ],
+            [
+              "merge.R",
+              "merge.cy"
+            ]
+          ]
+        }
+      ]
+    },
+    {
       "id": "by-hand",
-      "title": "One ticket, step by step",
+      "title": "/claim: one ticket, driving each step",
       "description": "What the loop does for one ticket, run yourself in Claude Code. `/claim` does the whole top part: it assigns you so the loop skips the ticket, updates the epic branch, makes your branch and switches you to it. You then build, review, check and land. `/run-ticket <n>` does every box of this chart in one command.",
       "rows": 11,
       "columns": {
@@ -2169,7 +2805,7 @@
           ]
         }
       ],
-      "tab": "One ticket by hand"
+      "tab": "/claim, step by step"
     }
   ],
   "flowLayout": {
@@ -2270,7 +2906,7 @@
     {
       "title": "Design",
       "who": "You + agent",
-      "body": "Only for products with screens. /brand settles the look once, as DESIGN.md. On a needs-design epic, /product-design builds the real screens on mock data, and nothing is planned or built until you say you agree.",
+      "body": "Only for UX/UI work, so only for products with screens. /brand settles the look once, as DESIGN.md. On a needs-design epic, /product-design builds the real screens on mock data, and nothing is planned or built until you say you agree.",
       "points": [
         "Agreed screens are frozen as screenshots that every later ticket is checked against.",
         "The Design section below explains each part and why it exists."
@@ -3356,7 +3992,7 @@
       "after": "stages",
       "eyebrow": "The look, and screens first",
       "title": "The design flow",
-      "lede": "A product built screen by screen on a stock theme ends up looking like the stock theme, and repainting it later is an epic of its own. The design flow settles the look once, before the first screen, and puts an epic's screens in front of you before anything is planned. It has three parts; a project with no screens skips all of it.",
+      "lede": "A product built screen by screen on a stock theme ends up looking like the stock theme, and repainting it later is an epic of its own. The design flow settles the look once, before the first screen, and puts an epic's screens in front of you before anything is planned. It is only for UX/UI work: `/product-design` never plans a backend, an API or a data model, and a project with no screens skips all three parts.",
       "blocks": [
         {
           "type": "steps",
@@ -3561,12 +4197,12 @@
             [
               "Have one ticket built here, as the loop would",
               "/run-ticket 42",
-              "Claims it, builds and reviews it with the loop's own prompts, and lands it: on the epic branch, or as a PR to `main`. Works for a bug too."
+              "Claims it, builds and reviews it with the loop's own prompts, and lands it: on the epic branch, or as a PR to `main`. Works for a bug too. Drawn in the `/run-ticket` tab under Flows."
             ],
             [
               "Build one ticket, driving each step",
               "/claim 42 → /implement #42 → /code-review",
-              "`/claim` assigns you, so the loop skips the ticket, and makes the branch. You build, review, run the checks and land it. The One ticket by hand tab under Flows draws every step."
+              "`/claim` assigns you, so the loop skips the ticket, and makes the branch. You build, review, run the checks and land it. The `/claim` tab under Flows draws every step."
             ],
             [
               "Fix a bug by hand",
@@ -3576,7 +4212,7 @@
             [
               "Build a whole epic here",
               "/run-epic 12",
-              "For an epic labelled `manual`. One ticket at a time through the same pipeline, then the epic's PR. Run `/verify-epic` after it."
+              "For an epic labelled `manual`. One ticket at a time through the same pipeline, then the epic's PR. Run `/verify-epic` after it. Drawn in the `/run-epic` tab."
             ],
             [
               "Build a whole epic that has screens",
@@ -3995,6 +4631,7 @@
       }
     ]
   },
+  "defaultFlow": "fast",
   "skills": [
     {
       "name": "ask-imick",
@@ -4248,7 +4885,7 @@
     {
       "name": "product-design",
       "group": "plan",
-      "summary": "Build an epic's real UI with the user, from a fast mockup on mock data to production tickets, so human and agent share one vision of the product.",
+      "summary": "Only for UX/UI work: builds an epic's real screens with you on mock data until you agree, then writes the UI spec and the tickets that make them production code.",
       "description": "Build an epic's real UI with the user, from a fast mockup on mock data to production tickets, so human and agent share one vision of the product.",
       "runs": [
         "you"
