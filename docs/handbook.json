@@ -2829,7 +2829,7 @@
           ]
         }
       ],
-      "tab": "/claim, step by step"
+      "tab": "Step by step"
     }
   ],
   "flowLayout": {
@@ -4304,21 +4304,58 @@
           ]
         },
         {
-          "type": "cards",
-          "title": "A slow suite",
-          "items": [
-            {
-              "title": "One file each",
-              "body": "`test-suites/<name>.md` gives its `command`, the paths it `covers`, how long it `takes`, and `runs-via`: `sandbox`, `host` (an emulator or a device on the loop's machine), `workflow <file>` or `human`."
-            },
-            {
-              "title": "A run is a ticket",
-              "body": "`Run <name>`, labelled `suite-run`. Green closes it. Red files one bug per failure; the Run ticket waits on them, then runs again."
-            },
-            {
-              "title": "Too long to start",
-              "body": "A suite expected to take more than `AGENTS_SUITE_MAX_MINUTES` (60) is not started. The loop asks you: reply `run` or `skip` in Slack, or run it yourself."
-            }
+          "type": "text",
+          "body": "A slow suite is a test command your project already has: end-to-end flows on an emulator, a benchmark, a long integration run. The skills never write those tests. They record each suite in one file, then decide when it runs and what happens to the result."
+        },
+        {
+          "type": "table",
+          "title": "A slow suite: who does what",
+          "columns": [
+            "Step",
+            "Who",
+            "What happens"
+          ],
+          "rows": [
+            [
+              "Name the suites",
+              "You, once, in `/setup-imick-skills`",
+              "The wizard reads your CI for tests that do not belong on every PR: a job over 20 minutes, an emulator or a device, a workflow that only runs on a schedule, a `test:slow` or e2e script. It drafts one file per suite and you confirm each one."
+            ],
+            [
+              "Describe a suite",
+              "The file `test-suites/<name>.md`",
+              "Its `command`, the paths it `covers` (what it depends on, not only what it tests), how long it `takes`, and `runs-via`: who can run it."
+            ],
+            [
+              "Add one later",
+              "You",
+              "Write another file in `test-suites/` by hand. On a project with no suites yet, `/update-imick-skills` offers to draft them from CI."
+            ],
+            [
+              "Ask for a run",
+              "`/to-tickets`, or the loop",
+              "When an epic touches paths a suite covers, a ticket `Run <name>`, labelled `suite-run`, is cut with the epic's tickets and blocked by all of them, so it runs last. The loop adds any the epic's real diff calls for. You never file one for an epic."
+            ],
+            [
+              "Run it",
+              "Whoever `runs-via` names",
+              "`sandbox`: an agent, in its sandbox. `host`: the loop, on its own machine, for an emulator or a device. `workflow <file>`: a GitHub Actions workflow the agent starts. `human`: you, and the ticket is `ready-for-human`."
+            ],
+            [
+              "Read the result",
+              "The agent",
+              "Green closes the Run ticket with the commit and the time it took. Red files one bug per failure; the Run ticket waits on them, then runs again."
+            ],
+            [
+              "Decide on a long one",
+              "You",
+              "A suite expected to take more than `AGENTS_SUITE_MAX_MINUTES` (60) is not started. The loop gives you its time and its risk: reply `run` or `skip` in Slack, or run it yourself."
+            ],
+            [
+              "See what is stale",
+              "The tracker page",
+              "Its Test suites tab lists each suite, its last green run, and whether `main` changed what it covers since."
+            ]
           ]
         },
         {
@@ -4404,8 +4441,16 @@
       "after": "versions",
       "eyebrow": "Without the loop",
       "title": "Build it yourself",
-      "lede": "The loop is one way to build a ticket. Each step it takes is also a command you can run in a Claude session. Choose by how much of it you want to drive.",
+      "lede": "The loop is one way to build a ticket. Each step it takes is also a command you can run in a Claude session. Pick a tab by how much of it you want to drive.",
       "blocks": [
+        {
+          "type": "flows",
+          "ids": [
+            "run-ticket",
+            "run-epic",
+            "by-hand"
+          ]
+        },
         {
           "type": "table",
           "mono": [
@@ -4418,24 +4463,9 @@
           ],
           "rows": [
             [
-              "Have one ticket built here, as the loop would",
-              "/run-ticket 42",
-              "Claims it, builds and reviews it with the loop's own prompts, and lands it: on the epic branch, or as a PR to `main`. Works for a bug too. Drawn in the `/run-ticket` tab under Flows."
-            ],
-            [
-              "Build one ticket, driving each step",
-              "/claim 42 → /implement #42 → /code-review",
-              "`/claim` assigns you, so the loop skips the ticket, and makes the branch. You build, review, run the checks and land it. The `/claim` tab under Flows draws every step."
-            ],
-            [
               "Fix a bug by hand",
               "/debug-and-fix #42",
               "Claims it, reproduces it, fixes it with a regression test and opens the PR. When the fix needs a person it leaves a diagnosis instead."
-            ],
-            [
-              "Build a whole epic here",
-              "/run-epic 12",
-              "For an epic labelled `manual`. One ticket at a time through the same pipeline, then the epic's PR. Run `/verify-epic` after it. Drawn in the `/run-epic` tab."
             ],
             [
               "Build a whole epic that has screens",
@@ -4452,7 +4482,8 @@
               "/implement",
               "Tests first, then a review, on your current branch. No claim and no PR."
             ]
-          ]
+          ],
+          "title": "Other ways to build"
         },
         {
           "type": "note",
