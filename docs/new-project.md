@@ -4,6 +4,8 @@ The practical checklist: from an empty repo to agents shipping your epics. For t
 
 Commands run in the project's folder unless said otherwise. `/something` means typing it in a Claude Code session opened in that folder.
 
+> **Adding the skills to a project that already runs?** Setup is the same (`/setup-imick-skills` reads your CI, tests and docs, and every part after the labels is optional). Then file issues for triage, or run `/scope-decomposer "<the feature>"`: it reads the code first, so epics cover only what is missing, with no stack question and no local-first v1. A product with screens and no `DESIGN.md` gets `/brand` and a Design system epic ahead of the new screen epics only. The [handbook](https://imick.io/skills#start) puts the two paths side by side.
+
 ## The short version
 
 ```text
