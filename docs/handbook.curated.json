@@ -4318,5 +4318,36 @@
         }
       ]
     }
-  ]
+  ],
+  "labelNote": {
+    "title": "You don't set labels. The skills and the loop do.",
+    "body": "Triage labels a new issue. Each skill labels what it creates and what it hands on, and the loop moves a ticket from one label to the next as it works. The table below is for reading where an issue stands, not a list of things to do. Only a few labels are yours to set, because each one is a decision:",
+    "yours": [
+      {
+        "label": "spec-approved",
+        "role": "plan",
+        "when": "to approve an autopilot spec (fast and supersonic modes do it for you)"
+      },
+      {
+        "label": "backlog",
+        "role": "park",
+        "when": "to park an issue or an epic for later"
+      },
+      {
+        "label": "fast",
+        "role": "loop",
+        "when": "or `supersonic`, to speed up one epic; `/brief` offers it"
+      },
+      {
+        "label": "version:*",
+        "role": "plan",
+        "when": "to move an epic that slips to a later version"
+      },
+      {
+        "label": "ready-for-agent",
+        "role": "agent",
+        "when": "to send a stuck ticket back after you answered it in a comment. Answer in its Slack thread and an agent does this for you"
+      }
+    ]
+  }
 }
