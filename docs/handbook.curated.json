@@ -41,7 +41,7 @@
     {
       "id": "main",
       "title": "The standard flow, by who acts",
-      "description": "Work comes in two ways. A big idea you type straight into `/scope-decomposer`: no issue needed. An issue a teammate files is labelled by triage: a bug or a small enhancement goes to the agents at once, anything big comes back to `/scope-decomposer`. Each column is who acts: you in a Claude session, the agent loop running unattended, or a GitHub workflow. Dashed arrows are feedback.",
+      "description": "Work comes in two ways. A big idea you type straight into `/scope-decomposer`: no issue needed. An issue a teammate files is labelled by triage: a bug or a small enhancement goes to the agents at once, anything big comes back to `/scope-decomposer`. Each column is who acts: you in a Claude session, the agent loop running unattended, or a GitHub workflow. Dashed arrows are feedback; a dashed box is a step you can skip. `/brand` is one: it settles the look once per product, only if it has screens, and it can run at any point before the first epic that builds screens.",
       "rows": 14,
       "columns": {
         "youL": 118,
@@ -118,7 +118,8 @@
           "row": 3,
           "lane": "you",
           "cmd": "/brand",
-          "sub": "once, if it has screens"
+          "sub": "optional: the look, once",
+          "optional": true
         },
         "brief": {
           "col": "youL",
