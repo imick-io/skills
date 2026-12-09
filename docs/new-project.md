@@ -54,7 +54,7 @@ It writes `docs/agents/*`, the workflows, `.sandcastle/` and the labels. Commit 
 | Secret | Where | How |
 | --- | --- | --- |
 | `CLAUDE_CODE_OAUTH_TOKEN` (triage) | Repo or org secret | `claude setup-token` in a regular terminal, copy it, then `pbpaste \| tr -d '[:space:]' \| gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo <owner>/<repo>` |
-| `SLACK_FEED_WEBHOOK_URL`, `SLACK_ALERTS_WEBHOOK_URL` (optional) | Repo or org secret | Slack incoming webhooks for `#triage-feed` and `#triage-alerts`, same `gh secret set` |
+| `SLACK_ALERTS_WEBHOOK_URL` (optional) | Repo or org secret | Slack incoming webhook for `#triage-alerts`, same `gh secret set` |
 | `.sandcastle/.env` (the loop) | The file, never committed | `cp .sandcastle/.env.example .sandcastle/.env`, then fill `CLAUDE_CODE_OAUTH_TOKEN` and `GH_TOKEN` with the `sed … pbpaste` commands in the [README](../README.md#agent-loop) |
 
 `GH_TOKEN` is a fine-grained token for this repo only: Issues read/write, Metadata read, Commit statuses read/write, Deployments read, Pull requests read.

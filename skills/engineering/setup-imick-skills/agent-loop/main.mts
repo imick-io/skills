@@ -393,7 +393,6 @@ const SANDBOX = process.env.AGENTS_SANDBOX === "isolated" ? "isolated" : "bind";
 const PLANNER = process.env.AGENTS_PLANNER_MODEL ?? "claude-opus-5-5";
 const WORKER = process.env.AGENTS_WORKER_MODEL ?? "claude-sonnet-5";
 const ALERTS = process.env.SLACK_ALERTS_WEBHOOK_URL;
-const FEED = process.env.SLACK_FEED_WEBHOOK_URL;
 // Triage inside the loop instead of the GitHub Actions workflow: no Actions
 // minutes, but issues are only triaged while the loop runs. Don't run both.
 const TRIAGE = ["1", "true", "yes"].includes((process.env.AGENTS_TRIAGE ?? "").toLowerCase());
@@ -646,8 +645,19 @@ async function webhook(text: string) {
     body: JSON.stringify({ text: `[${repo}] ${text}` }),
   }).catch(() => {});
 }
+// With the Slack bot set up (two-way Slack, below), alerts are posted by the
+// bot too, so everything the loop says comes from one sender in one channel.
+// The alerts webhook is the fallback: without the bot, or when its post fails.
 async function alert(text: string) {
   log(text);
+  if (TWO_WAY) {
+    try {
+      await slack("chat.postMessage", { channel: SLACK_CHANNEL!, text: `[${repo}] ${text}` }, true);
+      return;
+    } catch (error) {
+      log(`Slack bot failed (${String(error).slice(0, 200)}); sent through the alerts webhook instead`);
+    }
+  }
   await webhook(text);
 }
 
@@ -2933,13 +2943,6 @@ async function triage(): Promise<number> {
       throw new Error("it finished without a decision and a triage comment; the issue stays as it is");
     }
     log(`#${j.n} triaged → ${labels.join(", ")}`);
-    if (FEED) {
-      await fetch(FEED, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: `[${repo}] <${issueUrl(j.n)}|#${j.n} ${j.title}> → ${labels.join(" · ")}` }),
-      }).catch(() => {});
-    }
   }));
   let done = 0;
   for (const [n, outcome] of settled.entries()) {

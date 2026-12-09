@@ -10,7 +10,7 @@
 //                                                             conflict), open the epic's PR when it was the last ticket;
 //                                                             no epic: push, PR to main with "Fixes #n" (JSON)
 //   node <skill>/scripts/run-ticket.mjs handback <ticket> <reason>   to a person: label, comment, unassign
-//   node <skill>/scripts/run-ticket.mjs notify <feed|alert> <text>   Slack, when the loop's webhooks are configured
+//   node <skill>/scripts/run-ticket.mjs notify <info|alert> <text>   Slack, when the loop's bot or alerts webhook is configured
 //
 // Every step mirrors .sandcastle/main.mts (claim, prepareEpic, prepareBranch,
 // build, settle, land) and /run-epic's script, so a ticket built this way is
@@ -122,7 +122,7 @@ const loopAlive = () => {
   try { process.kill(pid, 0); return pid; } catch { return false; }
 };
 
-// ---- Slack, with the loop's own webhooks (.sandcastle/.env, never printed)
+// ---- Slack, with the loop's own bot, or its alerts webhook without one (.sandcastle/.env, never printed)
 
 const envOf = () => {
   const out = {};
@@ -137,10 +137,20 @@ const envOf = () => {
 };
 const notify = async (kind, text) => {
   const env = envOf();
-  const url = kind === "alert" ? env.SLACK_ALERTS_WEBHOOK_URL : env.SLACK_FEED_WEBHOOK_URL;
-  if (!url) return false;
+  // An alert mentions the person; info (a ticket landed, an epic is built) doesn't.
   const mention = kind === "alert" && env.SLACK_USER_ID ? `<@${env.SLACK_USER_ID}> ` : "";
-  await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: `[${repo}] ${mention}run-ticket: ${text}` }) }).catch(() => {});
+  const message = `[${repo}] ${mention}run-ticket: ${text}`;
+  if (env.SLACK_BOT_TOKEN && env.SLACK_CHANNEL_ID) {
+    const sent = await fetch("https://slack.com/api/chat.postMessage", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.SLACK_BOT_TOKEN}`, "Content-Type": "application/json; charset=utf-8" },
+      body: JSON.stringify({ channel: env.SLACK_CHANNEL_ID, text: message }),
+    }).then((res) => res.json()).then((body) => body.ok === true).catch(() => false);
+    if (sent) return true;
+  }
+  const url = env.SLACK_ALERTS_WEBHOOK_URL;
+  if (!url) return false;
+  await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: message }) }).catch(() => {});
   return true;
 };
 
@@ -250,7 +260,7 @@ const commands = {
       ],
       loop: { running: loop || false },
       services: { setup: existsSync(".sandcastle/sandbox-setup.sh") ? readFileSync(".sandcastle/sandbox-setup.sh", "utf8").split("\n").filter((l) => l.startsWith("#")).slice(0, 12).join("\n") : null, devUp: /"dev:up"/.test(existsSync("package.json") ? readFileSync("package.json", "utf8") : "") ? "pnpm dev:up / npm run dev:up" : null },
-      slack: { feed: Boolean(env.SLACK_FEED_WEBHOOK_URL), alerts: Boolean(env.SLACK_ALERTS_WEBHOOK_URL) },
+      slack: { bot: Boolean(env.SLACK_BOT_TOKEN && env.SLACK_CHANNEL_ID), alerts: Boolean(env.SLACK_ALERTS_WEBHOOK_URL) },
       tracker: existsSync("tracker/build.mjs"),
       prompts: ["implement", "bug", "review"].map((k) => promptPath(k)),
     });
@@ -343,7 +353,7 @@ You are run by \`/run-ticket\`: the agent loop's pipeline, inside a Claude Code 
       gh(...edit);
       run("git", ["worktree", "remove", "--force", wtPath(n)]); // the branch stays, for the PR's fixes
       const tracker = syncTracker();
-      const slack = await notify("feed", `#${n} ${t.title} → ${url}`);
+      const slack = await notify("info", `#${n} ${t.title} → ${url}`);
       json({ landed: n, pr: url, prExisted: Boolean(existing), branch: t.branch, tracker, slack });
       return;
     }
@@ -372,7 +382,7 @@ You are run by \`/run-ticket\`: the agent loop's pipeline, inside a Claude Code 
     // loop's next pass) would open it.
     const epicPr = epicBuilt(t.epic) ? openEpicPr(t.epic) : null;
     const tracker = syncTracker();
-    const slack = await notify("feed", `#${n} ${t.title} landed on ${t.epic.branch} (${sha}).${epicPr?.opened ? ` Epic #${t.epic.number} is built: ${epicPr.url}` : ""} https://github.com/${repo}/issues/${n}`);
+    const slack = await notify("info", `#${n} ${t.title} landed on ${t.epic.branch} (${sha}).${epicPr?.opened ? ` Epic #${t.epic.number} is built: ${epicPr.url}` : ""} https://github.com/${repo}/issues/${n}`);
     json({ landed: n, sha, epicBranch: t.epic.branch, epicBuilt: Boolean(epicPr), epicPr: epicPr?.url ?? null, epicPrOpened: epicPr?.opened ?? false, tracker, slack });
   },
 
@@ -393,7 +403,8 @@ You are run by \`/run-ticket\`: the agent loop's pipeline, inside a Claude Code 
   },
 
   async notify([kind, ...text]) {
-    if (!["feed", "alert"].includes(kind) || !text.length) stop("Usage: notify <feed|alert> <text>");
+    if (kind === "feed") kind = "info"; // the old name, from when a second webhook carried these
+    if (!["info", "alert"].includes(kind) || !text.length) stop("Usage: notify <info|alert> <text>");
     json({ sent: await notify(kind, text.join(" ")) });
   },
 };

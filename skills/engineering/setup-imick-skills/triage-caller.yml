@@ -1,7 +1,7 @@
 # Automatic triage. The workflow itself lives in imick-io/skills; this file
 # only says when to run it. Secrets: CLAUDE_CODE_OAUTH_TOKEN (or
-# ANTHROPIC_API_KEY), and optionally SLACK_ALERTS_WEBHOOK_URL and
-# SLACK_FEED_WEBHOOK_URL, on this repo or its organization.
+# ANTHROPIC_API_KEY), and optionally SLACK_ALERTS_WEBHOOK_URL, on this
+# repo or its organization.
 name: Triage
 
 on:
