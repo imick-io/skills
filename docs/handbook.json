@@ -120,7 +120,13 @@
           "lane": "you",
           "cmd": "/brand",
           "sub": "optional: the look, once",
-          "optional": true
+          "optional": true,
+          "only": {
+            "team": [
+              "product",
+              "frontend"
+            ]
+          }
         },
         "brief": {
           "col": "youL",
@@ -147,7 +153,13 @@
               "label": "needs-design"
             }
           ],
-          "optional": true
+          "optional": true,
+          "only": {
+            "team": [
+              "product",
+              "frontend"
+            ]
+          }
         },
         "way": {
           "col": "youL",
@@ -749,7 +761,13 @@
               "label": "needs-design"
             }
           ],
-          "optional": true
+          "optional": true,
+          "only": {
+            "team": [
+              "product",
+              "frontend"
+            ]
+          }
         },
         "callSpec": {
           "col": "you",
@@ -1306,7 +1324,13 @@
               "label": "needs-design"
             }
           ],
-          "optional": true
+          "optional": true,
+          "only": {
+            "team": [
+              "product",
+              "frontend"
+            ]
+          }
         },
         "conflict": {
           "col": "loopL",
@@ -2849,9 +2873,31 @@
       "who": "You + agent",
       "body": "One interview turns a big idea, typed or filed, into an initiative with its epics. Each epic has one destination, one owner area, its own milestone and branch, a version, and links to the epics it waits on.",
       "points": [
-        "A new product also gets its stack chosen once (an ADR) and a local-first v1: cloud accounts and deploys wait in a last Go live epic.",
-        "A product with screens gets a Design system epic ahead of every epic that builds screens.",
-        "On an existing codebase it reads the code first, and the epics cover only what is missing."
+        {
+          "text": "A new product also gets its stack chosen once (an ADR) and a local-first v1: cloud accounts and deploys wait in a last Go live epic.",
+          "only": {
+            "product": [
+              "greenfield"
+            ]
+          }
+        },
+        {
+          "text": "A product with screens gets a Design system epic ahead of every epic that builds screens.",
+          "only": {
+            "team": [
+              "product",
+              "frontend"
+            ]
+          }
+        },
+        {
+          "text": "On an existing codebase it reads the code first, and the epics cover only what is missing.",
+          "only": {
+            "product": [
+              "brownfield"
+            ]
+          }
+        }
       ],
       "tags": [
         {
@@ -2879,7 +2925,15 @@
         "autopilot: the loop plans it and stops at the spec for your approval.",
         "No label: you plan it with /wayfinder, and the loop builds the tickets.",
         "manual: you plan and build it; the loop never touches the epic.",
-        "An epic that changes what people see can be marked needs-design, to agree its screens first."
+        {
+          "text": "An epic that changes what people see can be marked needs-design, to agree its screens first.",
+          "only": {
+            "team": [
+              "product",
+              "frontend"
+            ]
+          }
+        }
       ],
       "tags": [
         {
@@ -2922,7 +2976,13 @@
           "label": "needs-design",
           "role": "plan"
         }
-      ]
+      ],
+      "only": {
+        "team": [
+          "product",
+          "frontend"
+        ]
+      }
     },
     {
       "title": "Plan",
@@ -2981,7 +3041,15 @@
       "body": "The loop takes every ready, unblocked ticket, several at once, each in its own Docker sandbox: tests first, then a code review by a second agent.",
       "points": [
         "An epic's tickets land on the epic branch and close. A ticket outside an epic arrives as a PR for you (ready-for-review).",
-        "With a DESIGN.md, a ticket that changes screens gets design rounds between the build and the review.",
+        {
+          "text": "With a DESIGN.md, a ticket that changes screens gets design rounds between the build and the review.",
+          "only": {
+            "team": [
+              "product",
+              "frontend"
+            ]
+          }
+        },
         "An agent decides what can be undone and says so on the issue. What needs a person (money, credentials, a call against the brief) is handed to you: ready-for-human.",
         "It can work one version, a few epics, some tickets or one area only."
       ],
@@ -3889,7 +3957,13 @@
                 {
                   "title": "Choose the look",
                   "body": "Only if the product has screens. It writes `DESIGN.md` and briefs the Design system epic that every screen epic waits on.",
-                  "cmd": "/brand"
+                  "cmd": "/brand",
+                  "only": {
+                    "team": [
+                      "product",
+                      "frontend"
+                    ]
+                  }
                 },
                 {
                   "title": "Brief each epic",
@@ -3901,7 +3975,12 @@
                   "body": "It plans the autopilot epics, builds tickets, verifies each epic and opens its PR.",
                   "cmd": "npm run agents"
                 }
-              ]
+              ],
+              "only": {
+                "product": [
+                  "greenfield"
+                ]
+              }
             },
             {
               "title": "An existing project",
@@ -3925,14 +4004,25 @@
                 {
                   "title": "Choose the look, if you want it enforced",
                   "body": "For screens with no `DESIGN.md`. The preview is a dev-only route in your app. Scoping then adds a Design system epic ahead of the new screen epics only, and its lint guard starts with every existing file marked pending, cleaned up folder by folder.",
-                  "cmd": "/brand"
+                  "cmd": "/brand",
+                  "only": {
+                    "team": [
+                      "product",
+                      "frontend"
+                    ]
+                  }
                 },
                 {
                   "title": "Brief, then start the loop",
                   "body": "As for a new project. `/whats-next` says what to do at any point.",
                   "cmd": "/brief"
                 }
-              ]
+              ],
+              "only": {
+                "product": [
+                  "brownfield"
+                ]
+              }
             }
           ]
         },
@@ -3983,6 +4073,133 @@
         {
           "type": "note",
           "body": "Automatic triage runs on issues filed by org members and collaborators, in a GitHub workflow or inside the loop (`AGENTS_TRIAGE=1`). An issue you label yourself is left as you labelled it."
+        }
+      ]
+    },
+    {
+      "id": "scenarios",
+      "nav": "Scenarios",
+      "after": "start",
+      "eyebrow": "Real situations",
+      "title": "You join a team. What now?",
+      "lede": "The same project, seen from three seats. Choose your team in the selector to keep only your case.",
+      "blocks": [
+        {
+          "type": "steps",
+          "title": "You join the backend team",
+          "only": {
+            "team": [
+              "backend"
+            ]
+          },
+          "items": [
+            {
+              "title": "Clone the repo: nothing to install",
+              "body": "The skills are committed in the repo, so Claude Code has them as soon as you open it there. Ask for your GitHub handle to be added to `docs/agents/team.md`, under your team. That file names your area and the folders it covers."
+            },
+            {
+              "title": "Ask what is waiting",
+              "cmd": "/whats-next",
+              "body": "It reads the tracker and names your next one to three moves: a question the loop asked, a spec to approve, a PR to review, the next step of an epic."
+            },
+            {
+              "title": "Do not write tickets, or set labels",
+              "body": "An epic's tickets are cut from its spec, by `/to-tickets` or by the loop. For a bug or a small change, file a plain issue: triage labels it, adds its area and writes the brief an agent builds from. For anything bigger than one session, run `/scope-decomposer`."
+            },
+            {
+              "title": "Build a ticket, or leave it to the loop",
+              "cmd": "/run-ticket <n>",
+              "body": "Take a `ready-for-agent` ticket in your area. The command claims it, builds it tests first, has it reviewed and lands it. `/debug-and-fix #<n>` does the same for a bug. When a loop already runs for your area it takes every unassigned ticket, so do not start a second loop on that area."
+            },
+            {
+              "title": "Watch two labels",
+              "body": "`ready-for-human`, assigned to you, is a question or a step only a person can take. `ready-for-review` is a PR for you to review and merge."
+            },
+            {
+              "title": "What you can skip",
+              "body": "`/brand`, `/product-design` and the design rounds exist only for work with screens."
+            }
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "You join the frontend team",
+          "only": {
+            "team": [
+              "frontend"
+            ]
+          },
+          "items": [
+            {
+              "title": "Clone the repo: nothing to install",
+              "body": "The skills are committed in the repo, so Claude Code has them as soon as you open it there. Ask for your GitHub handle to be added to `docs/agents/team.md`, under your team. That file names your area and the folders it covers."
+            },
+            {
+              "title": "Ask what is waiting",
+              "cmd": "/whats-next",
+              "body": "It reads the tracker and names your next one to three moves: a question the loop asked, a spec to approve, a PR to review, the next step of an epic."
+            },
+            {
+              "title": "Read what your screens are checked against",
+              "body": "`DESIGN.md` holds the look. A lint guard fails raw HTML controls, colour literals and one-off values outside the shared components. On an epic designed first, the agreed screenshots are the bar for every ticket."
+            },
+            {
+              "title": "Know why a screen epic waits",
+              "body": "Every epic that builds screens waits on the Design system epic. An epic labelled `needs-design` is not planned or built until its screens are agreed with `/product-design`."
+            },
+            {
+              "title": "Do not write tickets, or set labels",
+              "body": "An epic's tickets are cut from its spec, by `/to-tickets` or by the loop. For a bug or a small change, file a plain issue: triage labels it, adds its area and writes the brief an agent builds from. For anything bigger than one session, run `/scope-decomposer`."
+            },
+            {
+              "title": "Build a ticket, or a whole epic",
+              "cmd": "/run-ticket <n>",
+              "body": "As for any ticket: claimed, built tests first, reviewed, landed. For an epic labelled `manual` that has screens, `/run-design-epic <epic>` adds the design rounds on each ticket."
+            },
+            {
+              "title": "Watch two labels",
+              "body": "`ready-for-human`, assigned to you, is a question or a step only a person can take. `ready-for-review` is a PR for you to review and merge."
+            }
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "You join the product team",
+          "only": {
+            "team": [
+              "product"
+            ]
+          },
+          "items": [
+            {
+              "title": "Clone the repo: nothing to install",
+              "body": "The skills are committed in the repo, so Claude Code has them as soon as you open it there. Ask for your GitHub handle to be added to `docs/agents/team.md`, under your team. That file names your area and the folders it covers."
+            },
+            {
+              "title": "Bring an idea in",
+              "cmd": "/scope-decomposer \"<idea>\"",
+              "body": "One interview turns it into an initiative with its epics, each on a version. No issue is needed first. A small ask is different: file an issue and triage takes it."
+            },
+            {
+              "title": "Brief each epic",
+              "cmd": "/brief",
+              "body": "Your must-haves and no-gos, whether its screens are designed first, and who plans and builds it."
+            },
+            {
+              "title": "Agree the look and the screens",
+              "cmd": "/product-design #<epic>",
+              "body": "`/brand` settles the look once, when the product has no `DESIGN.md`. On an epic labelled `needs-design` you iterate on the real screens, and nothing is planned until you say you agree."
+            },
+            {
+              "title": "Approve the specs",
+              "body": "An autopilot spec waits for you, its least confident decisions first. Add `spec-approved` to accept it, or comment to ask for changes. It is one of the few labels that are yours."
+            },
+            {
+              "title": "Follow the work",
+              "cmd": "/whats-next",
+              "body": "It names what waits on you. The tracker page shows the roadmap one version at a time. You build nothing: the loop and the engineers do."
+            }
+          ]
         }
       ]
     },
@@ -4052,7 +4269,13 @@
           "type": "note",
           "body": "The reviewer needs the app to start inside the sandbox: `.sandcastle/sandbox-setup.sh` starts what it needs, and `docs/agents/design-capture.md` says how to sign in and photograph a route. Without a `DESIGN.md` on the branch, the loop runs no design rounds."
         }
-      ]
+      ],
+      "only": {
+        "team": [
+          "product",
+          "frontend"
+        ]
+      }
     },
     {
       "id": "versions",
@@ -4631,7 +4854,88 @@
       }
     ]
   },
-  "defaultFlow": "fast",
+  "selectors": [
+    {
+      "id": "product",
+      "title": "Product",
+      "default": "greenfield",
+      "options": [
+        {
+          "id": "greenfield",
+          "label": "Greenfield",
+          "sub": "A product started from nothing"
+        },
+        {
+          "id": "brownfield",
+          "label": "Brownfield",
+          "sub": "A codebase that already runs"
+        }
+      ]
+    },
+    {
+      "id": "flow",
+      "title": "Flow",
+      "default": "fast",
+      "options": [
+        {
+          "id": "standard",
+          "label": "Standard",
+          "sub": "You approve specs and merge",
+          "flow": "main",
+          "modes": [
+            "You plan",
+            "Autopilot"
+          ]
+        },
+        {
+          "id": "fast",
+          "label": "Fast",
+          "sub": "The loop decides when confident",
+          "flow": "fast",
+          "modes": [
+            "Fast"
+          ]
+        },
+        {
+          "id": "supersonic",
+          "label": "Supersonic",
+          "sub": "It also assumes what can be undone",
+          "flow": "supersonic",
+          "modes": [
+            "Supersonic"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "team",
+      "title": "Team",
+      "default": "all",
+      "options": [
+        {
+          "id": "all",
+          "label": "Everyone",
+          "sub": "Every part of the page",
+          "all": true
+        },
+        {
+          "id": "product",
+          "label": "Product",
+          "sub": "Scope, briefs, the look, the screens"
+        },
+        {
+          "id": "frontend",
+          "label": "Frontend",
+          "sub": "Builds the screens"
+        },
+        {
+          "id": "backend",
+          "label": "Backend",
+          "sub": "APIs, data, jobs: no design steps"
+        }
+      ]
+    }
+  ],
   "skills": [
     {
       "name": "ask-imick",
