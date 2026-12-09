@@ -109,6 +109,7 @@ npm run agents                    # until you stop it: plans autopilot epics, bu
 npm run agents -- --once          # a single pass
 npm run agents -- --no-planning   # build only
 npm run agents -- --dry-run       # what the next pass would do, changing nothing
+npm run agents -- --ci            # try the local CI command (AGENTS_CI) once, on main, changing nothing
 npm run agents -- --epic=12,14    # only these epics; stops once they're closed
 npm run agents -- --version=v1.1  # only the epics labelled version:v1.1, those added later included
 npm run agents -- --tickets=31,32 # only these tickets; stops once none is left to build
@@ -147,6 +148,8 @@ An epic's PR is ready when **`epic-gate`** is green: no open tickets, no `mocks/
 | `ready-for-review` | A fix PR waiting | Review and merge |
 | A green `epic-gate` | An epic ready to ship | Review and merge |
 | `#triage-alerts` in Slack | A failed run, a stuck issue, or a token expiring | Follow the message |
+| A question from the loop in Slack | Something only you can decide or give | Reply in its thread (with the Slack bot), or comment on the issue |
+| "The loop is asleep" in Slack | Nothing the loop may do; the moves that restart it, with what each frees | Reply in the thread: `#12 <your answer>`, `#12 done`, `wake` |
 
 `/ask-imick` answers "which skill now?" at any point.
 

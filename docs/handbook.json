@@ -797,7 +797,7 @@
           "row": 8,
           "lane": "you",
           "title": "Answer one question",
-          "sub": "Slack ping → comment",
+          "sub": "Reply in Slack, or comment",
           "pills": [
             {
               "role": "loop",
@@ -2296,7 +2296,7 @@
     {
       "title": "Build & fix",
       "who": "Agent loop",
-      "body": "The loop picks every ready, unblocked ticket, plans which can run in parallel, and works each in a Docker sandbox: tests first, then a code review. With a DESIGN.md, a ticket that changes screens gets design rounds in between: an agent that didn't build them photographs the ticket's own screens and judges them once; its must-fix findings are fixed and re-checked, three rounds at most, and what is still open or outside the ticket goes to the epic's verify step. Epic tickets land on the epic branch and close; others arrive as PRs. An agent decides what can be undone and says so on the issue; only what needs a person (money, credentials, a call against the brief) goes to one.",
+      "body": "The loop picks every ready, unblocked ticket, plans which can run in parallel, and works each in a Docker sandbox: tests first, then a code review. With a DESIGN.md, a ticket that changes screens gets design rounds in between: an agent that didn't build them photographs the ticket's own screens and judges them once; its must-fix findings are fixed and re-checked, three rounds at most, and what is still open or outside the ticket goes to the epic's verify step. Epic tickets land on the epic branch and close; others arrive as PRs. An agent decides what can be undone and says so on the issue; only what needs a person (money, credentials, a call against the brief) goes to one. The loop can be pointed at one version (`npm run agents -- --version=v1.1`), a few epics, tickets or an area, and works nothing else.",
       "tags": [
         {
           "label": "ready-for-agent",
@@ -2315,7 +2315,7 @@
     {
       "title": "Verify",
       "who": "Agent loop",
-      "body": "When a milestone has no open tickets, the loop opens the epic's PR and runs verify-epic in the running app: acceptance criteria, stories, API contracts, agreed screens. Failures become bug tickets, the loop fixes them, and verification runs again. A slow suite in test-suites/ that the epic's diff touches gets a Run ticket, run last on the epic branch, before the PR opens or, for a suite added later, before it merges. A suite that needs an emulator or a device runs on the loop's own machine, and its workflow only confirms a green run, once. Each Run ticket shows how long the suite's last run took and how risky skipping it is; a suite over the loop's time limit (60 minutes by default) is handed to you instead of started: run it, send it back to the loop, or skip it.",
+      "body": "When a milestone has no open tickets, the loop opens the epic's PR and runs verify-epic in the running app: acceptance criteria, stories, API contracts, agreed screens. Failures become bug tickets, the loop fixes them, and verification runs again. With local CI on (`AGENTS_CI`), the loop first runs the project's own CI command, once, in a sandbox on the finished epic, and GitHub Actions stays off the epic branches; a red run becomes a bug under the epic, and the epic is verified only on a green one. A slow suite in test-suites/ that the epic's diff touches gets a Run ticket, run last on the epic branch, before the PR opens or, for a suite added later, before it merges. A suite that needs an emulator or a device runs on the loop's own machine, and its workflow only confirms a green run, once. Each Run ticket shows how long the suite's last run took and how risky skipping it is; a suite over the loop's time limit (60 minutes by default) isn't started: the loop asks you, and you reply `run` or `skip` in Slack, or run it yourself.",
       "tags": [
         {
           "label": "ready-for-agent-debugging",
@@ -2914,7 +2914,7 @@
           ],
           [
             "you",
-            "You"
+            "You: answer on the issue, or in Slack, where an agent applies your reply"
           ],
           [
             "auto",
@@ -2977,15 +2977,15 @@
           ],
           [
             "none",
-            "A ping when a spec is ready"
+            "Slack: a ping when a spec is ready, a question for each ticket handed back, and a notice when the loop falls asleep"
           ],
           [
             "none",
-            "A Slack ping per question"
+            "Slack: a question for each thing it can't decide, and a notice when the loop falls asleep"
           ],
           [
             "auto",
-            "One digest a day; pings only for what blocks"
+            "One digest a day, a question only for what blocks, and a notice when the loop falls asleep"
           ]
         ]
       }
@@ -2997,9 +2997,19 @@
         "body": "Fast and supersonic modes always stop for you before spending money, handling real credentials or personal data, deleting or publishing anything, or contradicting the brief. They never touch anything labelled `backlog`."
       },
       {
+        "tone": "human",
+        "title": "Answer from Slack",
+        "body": "With a Slack bot (`SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID`, `SLACK_USER_ID`), each question the loop asks is a message you answer in its thread: your reply goes on the issue as your comment and an agent goes on from it, in every mode. When the loop falls asleep it posts the moves that restart it, the one that frees the most first, each with what is asked, what it frees and the reply that unblocks it: `#12 <your answer>`, `#12 done` for a step of yours, `#12 run` or `#12 skip` for a long suite. `wake` starts a pass now and `status` says what the loop is doing. Only your replies count, and one bot serves every project. Without the bot the same messages arrive one way, through the alerts webhook."
+      },
+      {
         "tone": "agent",
         "title": "Local-first v1",
         "body": "For a new product, `/scope-decomposer` recommends building the whole first version on your machine (SQLite or Docker Postgres, local storage, a dev login, console email, test-mode payments). Cloud accounts, domains, secrets and deploys wait in one Go live epic, last and blocking nothing, so the loop never stalls on setup only you can do."
+      },
+      {
+        "tone": "loop",
+        "title": "Local CI",
+        "body": "`AGENTS_CI=<command>` in `.sandcastle/.env` has the loop run the project's CI itself, once per finished epic, in a sandbox on your machine, instead of GitHub Actions on the epic branches. Try the command first with `npm run agents -- --ci`: one run on `main` that changes nothing. A version's PR to `main` and a ticket outside an epic still run your workflows. It fits a project whose epics merge into a version branch (`AGENTS_SUITES=version`); where `main` requires an Actions check, an epic PR into `main` can't merge without it."
       }
     ],
     "settings": "Set the mode in `.sandcastle/.env`: `AGENTS_MODE=fast` or `AGENTS_MODE=supersonic` for a whole project, or label one epic `fast` or `supersonic`. `AGENTS_THRESHOLD` (70 by default) is the confidence below which the loop asks (fast) or assumes (supersonic). `AGENTS_DESIGN_ROUNDS` (3 by default, 0 for off) is how many rounds of screenshot review and fixes a ticket that changes screens gets."
@@ -3609,7 +3619,7 @@
     {
       "name": "update-imick-skills",
       "group": "ops",
-      "summary": "Upgrades a project to the latest imick-skills release: skills, new skills on offer, the loop's files merged with local changes, tracker, labels and the release notes' steps, as a PR.",
+      "summary": "Upgrades a project to the latest imick-skills release: skills, new skills on offer, the loop's files merged with local changes, tracker, labels and the release notes' steps, walking you through the ones outside the repo (a Slack app, local CI), as a PR.",
       "description": "Upgrade a project to the latest release of imick-io/skills in one pass - the installed skills, new skills on offer, the agent loop's files in .sandcastle/ (merged with the project's own changes), the tracker, new triage labels, every \"Existing setups\" step the release notes ask for, and a check of the project's CI against the epic flow - then a branch and a PR. Use when the user wants to update, upgrade or sync the imick skills, or /whats-next reports skills or loop files behind upstream.",
       "runs": [
         "you"
