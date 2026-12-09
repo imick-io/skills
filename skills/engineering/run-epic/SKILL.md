@@ -26,7 +26,7 @@ Take the first ticket of `frontier.ready` (`run-epic frontier <epic>` re-reads i
 2. **Build.** `run-epic prompt implement <ticket>` (`prompt bug` for a bug) prints the loop's own prompt, filled in, with a RUN-EPIC preamble naming the worktree. Dispatch **one subagent** (general-purpose) with that text as its whole prompt. Wait for it. Never build two tickets at once: they share this machine's database, ports and CPU.
 3. **`run-epic commits <ticket>`.** `0` means the agent couldn't build it and has said why on the issue: `run-epic handback <ticket> "<its reason, one line>"`, then **go to the next ticket**. Don't retry, don't fix it yourself: the loop gives one attempt, and so do you.
 4. **Review.** `run-epic prompt review <ticket>`; dispatch one subagent with it. Wait.
-5. **`run-epic land <ticket>`.** Merges onto the epic branch, pushes, closes the ticket with the loop's wording, deletes the branch and worktree, rebuilds the tracker, posts to the Slack feed. Once the epic's PR is open (fixes after `/verify-epic`), each push runs the project's CI, so the script batches them as the loop does: while more of the epic's tickets are ready, or this one unblocks another, the push says `[skip ci]`, and the last one runs CI. **Exit 3** is a merge conflict with work landed since the branch was cut: as the loop does, `run-epic prepare <ticket> --retry` (drops the branch, recreates it on the latest epic branch) and build once more from step 2. A second conflict is a hand-back.
+5. **`run-epic land <ticket>`.** Merges onto the epic branch, pushes, closes the ticket with the loop's wording, deletes the branch and worktree, rebuilds the tracker, posts it to Slack. Once the epic's PR is open (fixes after `/verify-epic`), each push runs the project's CI, so the script batches them as the loop does: while more of the epic's tickets are ready, or this one unblocks another, the push says `[skip ci]`, and the last one runs CI. **Exit 3** is a merge conflict with work landed since the branch was cut: as the loop does, `run-epic prepare <ticket> --retry` (drops the branch, recreates it on the latest epic branch) and build once more from step 2. A second conflict is a hand-back.
 6. Note one line for the final report: landed or handed back, and why.
 
 Then `run-epic frontier <epic>` again: landing unblocks tickets. Repeat until `ready` is empty.
@@ -43,7 +43,7 @@ Then `run-epic frontier <epic>` again: landing unblocks tickets. Repeat until `r
 
 ## 3. Report
 
-One message, standing on its own, since the user may have been away: the epic, each ticket landed with its commit, each ticket handed back with its reason and a link, the PR or what still blocks it, and anything the agents flagged (a failing check that predates the run, a service they missed). `run-epic notify feed "<the same, in three lines>"` when `check` showed a webhook. Leave no worktree of yours behind: `land` and `handback` remove theirs.
+One message, standing on its own, since the user may have been away: the epic, each ticket landed with its commit, each ticket handed back with its reason and a link, the PR or what still blocks it, and anything the agents flagged (a failing check that predates the run, a service they missed). `run-epic notify info "<the same, in three lines>"` when `check` showed the Slack bot or a webhook. Leave no worktree of yours behind: `land` and `handback` remove theirs.
 
 ## Rules
 
