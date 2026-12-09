@@ -4298,17 +4298,32 @@
                 {
                   "title": "Install the skills",
                   "body": "Into the repo, committed: agents in the loop's sandbox see only the repo.",
-                  "cmd": "npx skills@latest add imick-io/skills"
+                  "cmd": "npx skills@latest add imick-io/skills",
+                  "only": {
+                    "role": [
+                      "builder"
+                    ]
+                  }
                 },
                 {
                   "title": "Set the project up",
                   "body": "One question at a time: tracker, labels, team and areas, then the parts you want: triage, the agent loop, epic PRs, the tracker page, slow suites. Push to `main` and add the secrets.",
-                  "cmd": "/setup-imick-skills"
+                  "cmd": "/setup-imick-skills",
+                  "only": {
+                    "role": [
+                      "builder"
+                    ]
+                  }
                 },
                 {
                   "title": "Scope the idea",
                   "body": "One interview. It asks the stack once, proposes a local-first v1 with a Go live epic last, and files an initiative with its epics, each on a version.",
-                  "cmd": "/scope-decomposer \"<your idea>\""
+                  "cmd": "/scope-decomposer \"<your idea>\"",
+                  "only": {
+                    "role": [
+                      "contributor"
+                    ]
+                  }
                 },
                 {
                   "title": "Choose the look",
@@ -4324,12 +4339,22 @@
                 {
                   "title": "Brief each epic",
                   "body": "Your must-haves and no-gos, whether to design its screens first, and who plans and builds it.",
-                  "cmd": "/brief"
+                  "cmd": "/brief",
+                  "only": {
+                    "role": [
+                      "contributor"
+                    ]
+                  }
                 },
                 {
                   "title": "Start the loop",
                   "body": "It plans the autopilot epics, builds tickets, verifies each epic and opens its PR.",
-                  "cmd": "npm run agents"
+                  "cmd": "npm run agents",
+                  "only": {
+                    "role": [
+                      "builder"
+                    ]
+                  }
                 }
               ],
               "only": {
@@ -4345,17 +4370,32 @@
                 {
                   "title": "Install the skills",
                   "body": "The same command, committed to the repo.",
-                  "cmd": "npx skills@latest add imick-io/skills"
+                  "cmd": "npx skills@latest add imick-io/skills",
+                  "only": {
+                    "role": [
+                      "builder"
+                    ]
+                  }
                 },
                 {
                   "title": "Set the project up",
                   "body": "The same wizard. It reads what is there: your CI, how your tests get their services, a glossary or ADRs. Take only the parts you want: the loop, epic PRs and the tracker page are each optional.",
-                  "cmd": "/setup-imick-skills"
+                  "cmd": "/setup-imick-skills",
+                  "only": {
+                    "role": [
+                      "builder"
+                    ]
+                  }
                 },
                 {
                   "title": "Bring work in",
                   "body": "File issues and let triage label them, or scope anything bigger than one session. Scoping reads the code first, so epics cover only what is missing. No stack question and no local-first v1: the product already runs somewhere.",
-                  "cmd": "/scope-decomposer \"<the feature>\""
+                  "cmd": "/scope-decomposer \"<the feature>\"",
+                  "only": {
+                    "role": [
+                      "contributor"
+                    ]
+                  }
                 },
                 {
                   "title": "Choose the look, if you want it enforced",
@@ -4424,7 +4464,12 @@
               "/whats-next",
               "Reads the tracker and names your next move. `/ask-imick` answers which skill fits."
             ]
-          ]
+          ],
+          "only": {
+            "role": [
+              "contributor"
+            ]
+          }
         },
         {
           "type": "note",
@@ -4460,12 +4505,22 @@
             },
             {
               "title": "Do not write tickets, or set labels",
-              "body": "An epic's tickets are cut from its spec, by `/to-tickets` or by the loop. For a bug or a small change, file a plain issue: triage labels it, adds its area and writes the brief an agent builds from. For anything bigger than one session, run `/scope-decomposer`."
+              "body": "An epic's tickets are cut from its spec, by `/to-tickets` or by the loop. For a bug or a small change, file a plain issue: triage labels it, adds its area and writes the brief an agent builds from. For anything bigger than one session, run `/scope-decomposer`.",
+              "only": {
+                "role": [
+                  "contributor"
+                ]
+              }
             },
             {
               "title": "Build a ticket, or leave it to the loop",
               "cmd": "/run-ticket <n>",
-              "body": "Take a `ready-for-agent` ticket in your area. The command claims it, builds it tests first, has it reviewed and lands it. `/debug-and-fix #<n>` does the same for a bug. When a loop already runs for your area it takes every unassigned ticket, so do not start a second loop on that area."
+              "body": "Take a `ready-for-agent` ticket in your area. The command claims it, builds it tests first, has it reviewed and lands it. `/debug-and-fix #<n>` does the same for a bug. When a loop already runs for your area it takes every unassigned ticket, so do not start a second loop on that area.",
+              "only": {
+                "role": [
+                  "builder"
+                ]
+              }
             },
             {
               "title": "Watch two labels",
@@ -4497,7 +4552,12 @@
             },
             {
               "title": "Read what your screens are checked against",
-              "body": "`DESIGN.md` holds the look. A lint guard fails raw HTML controls, colour literals and one-off values outside the shared components. On an epic designed first, the agreed screenshots are the bar for every ticket."
+              "body": "`DESIGN.md` holds the look. A lint guard fails raw HTML controls, colour literals and one-off values outside the shared components. On an epic designed first, the agreed screenshots are the bar for every ticket.",
+              "only": {
+                "role": [
+                  "builder"
+                ]
+              }
             },
             {
               "title": "Know why a screen epic waits",
@@ -4505,12 +4565,22 @@
             },
             {
               "title": "Do not write tickets, or set labels",
-              "body": "An epic's tickets are cut from its spec, by `/to-tickets` or by the loop. For a bug or a small change, file a plain issue: triage labels it, adds its area and writes the brief an agent builds from. For anything bigger than one session, run `/scope-decomposer`."
+              "body": "An epic's tickets are cut from its spec, by `/to-tickets` or by the loop. For a bug or a small change, file a plain issue: triage labels it, adds its area and writes the brief an agent builds from. For anything bigger than one session, run `/scope-decomposer`.",
+              "only": {
+                "role": [
+                  "contributor"
+                ]
+              }
             },
             {
               "title": "Build a ticket, or a whole epic",
               "cmd": "/run-ticket <n>",
-              "body": "As for any ticket: claimed, built tests first, reviewed, landed. For an epic labelled `manual` that has screens, `/run-design-epic <epic>` adds the design rounds on each ticket."
+              "body": "As for any ticket: claimed, built tests first, reviewed, landed. For an epic labelled `manual` that has screens, `/run-design-epic <epic>` adds the design rounds on each ticket.",
+              "only": {
+                "role": [
+                  "builder"
+                ]
+              }
             },
             {
               "title": "Watch two labels",
@@ -4534,21 +4604,41 @@
             {
               "title": "Bring an idea in",
               "cmd": "/scope-decomposer \"<idea>\"",
-              "body": "One interview turns it into an initiative with its epics, each on a version. No issue is needed first. A small ask is different: file an issue and triage takes it."
+              "body": "One interview turns it into an initiative with its epics, each on a version. No issue is needed first. A small ask is different: file an issue and triage takes it.",
+              "only": {
+                "role": [
+                  "contributor"
+                ]
+              }
             },
             {
               "title": "Brief each epic",
               "cmd": "/brief",
-              "body": "Your must-haves and no-gos, whether its screens are designed first, and who plans and builds it."
+              "body": "Your must-haves and no-gos, whether its screens are designed first, and who plans and builds it.",
+              "only": {
+                "role": [
+                  "contributor"
+                ]
+              }
             },
             {
               "title": "Agree the look and the screens",
               "cmd": "/product-design #<epic>",
-              "body": "`/brand` settles the look once, when the product has no `DESIGN.md`. On an epic labelled `needs-design` you iterate on the real screens, and nothing is planned until you say you agree."
+              "body": "`/brand` settles the look once, when the product has no `DESIGN.md`. On an epic labelled `needs-design` you iterate on the real screens, and nothing is planned until you say you agree.",
+              "only": {
+                "role": [
+                  "contributor"
+                ]
+              }
             },
             {
               "title": "Approve the specs",
-              "body": "An autopilot spec waits for you, its least confident decisions first. Add `spec-approved` to accept it, or comment to ask for changes. It is one of the few labels that are yours."
+              "body": "An autopilot spec waits for you, its least confident decisions first. Add `spec-approved` to accept it, or comment to ask for changes. It is one of the few labels that are yours.",
+              "only": {
+                "role": [
+                  "contributor"
+                ]
+              }
             },
             {
               "title": "Follow the work",
@@ -4761,7 +4851,12 @@
                 }
               ]
             }
-          ]
+          ],
+          "only": {
+            "role": [
+              "builder"
+            ]
+          }
         },
         {
           "type": "table",
@@ -4787,7 +4882,12 @@
               "It pairs with local CI (`AGENTS_CI`)",
               "Only the version's PR meets the checks `main` requires."
             ]
-          ]
+          ],
+          "only": {
+            "role": [
+              "builder"
+            ]
+          }
         }
       ]
     },
@@ -4845,7 +4945,12 @@
           "type": "note",
           "body": "Two things keep the loop off your work. The `manual` label on an epic: it never plans it, queues its tickets or opens its PR. An assignee on a ticket: `/claim` and `/run-ticket` set it, and the loop skips anything assigned."
         }
-      ]
+      ],
+      "only": {
+        "role": [
+          "builder"
+        ]
+      }
     },
     {
       "id": "settings",
@@ -5207,7 +5312,12 @@
             ]
           ]
         }
-      ]
+      ],
+      "only": {
+        "role": [
+          "builder"
+        ]
+      }
     }
   ],
   "labelNote": {
@@ -5319,6 +5429,24 @@
           "id": "backend",
           "label": "Backend",
           "sub": "APIs, data, jobs: no design steps"
+        }
+      ]
+    },
+    {
+      "id": "role",
+      "title": "Your part",
+      "multiple": true,
+      "default": "contributor,builder",
+      "options": [
+        {
+          "id": "contributor",
+          "label": "Contributor to the product",
+          "sub": "Files issues, adds ideas, briefs epics"
+        },
+        {
+          "id": "builder",
+          "label": "Also building the code",
+          "sub": "Runs the loop, or builds tickets"
         }
       ]
     }
