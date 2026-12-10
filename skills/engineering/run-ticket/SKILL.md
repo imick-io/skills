@@ -29,14 +29,14 @@ The agent loop's pipeline, in a session, on one ticket. You coordinate; one suba
 3. **`run-ticket commits <ticket>`.** `0` means the agent couldn't build it and has said why on the issue (a bug it diagnosed for a person, or couldn't reproduce, ends here too): `run-ticket handback <ticket> "<its reason, one line>"`, then report. Don't retry, don't fix it yourself: the loop gives one attempt, and so do you.
 4. **Review.** `run-ticket prompt review <ticket>`; dispatch one subagent with it. Wait.
 5. **`run-ticket land <ticket>`.**
-   - **No epic**: pushes the branch, opens the PR to `main` (or reuses the open one), swaps the ticket's label to `ready-for-review`, removes the worktree (the branch stays for review fixes), rebuilds the tracker, posts to the Slack feed.
+   - **No epic**: pushes the branch, opens the PR to `main` (or reuses the open one), swaps the ticket's label to `ready-for-review`, removes the worktree (the branch stays for review fixes), rebuilds the tracker, posts it to Slack.
    - **Under an epic**: merges onto the epic branch, pushes, closes the ticket with the loop's wording, deletes the branch and worktree. When the epic has no open ticket left, `epicPrOpened` / `epicPr` say its PR to `main` went up (or was already open). **Exit 3** is a merge conflict with work landed since the branch was cut: as the loop does, `run-ticket prepare <ticket> --retry` (drops the branch, recreates it on the latest epic branch) and build once more from step 2. A second conflict is a hand-back.
 
 **If a step fails for another reason** (a push refused, `gh` down, a subagent that died): hand the ticket back with the error as the reason, and report.
 
 ## 2. Report
 
-One message, standing on its own: the ticket, then either the PR to review (no epic) or the commit it landed in on the epic branch, and the epic's PR when it went up (tell the user to run `/verify-epic` on it before merging; don't run it yourself). For a hand-back, the reason and a link to the issue. Add anything the agents flagged (a failing check that predates the run, a service they missed). `run-ticket notify feed "<the same, in one or two lines>"` when `check` showed a webhook. Leave no worktree of yours behind: `land` and `handback` remove theirs.
+One message, standing on its own: the ticket, then either the PR to review (no epic) or the commit it landed in on the epic branch, and the epic's PR when it went up (tell the user to run `/verify-epic` on it before merging; don't run it yourself). For a hand-back, the reason and a link to the issue. Add anything the agents flagged (a failing check that predates the run, a service they missed). `run-ticket notify info "<the same, in one or two lines>"` when `check` showed the Slack bot or a webhook. Leave no worktree of yours behind: `land` and `handback` remove theirs.
 
 ## Rules
 

@@ -28,6 +28,8 @@ on:
         required: false
       SLACK_ALERTS_WEBHOOK_URL:
         required: false
+      # No longer used (the feed of triage decisions is gone: the issue's labels and
+      # comment say the same). Still accepted, so a caller that passes it keeps working.
       SLACK_FEED_WEBHOOK_URL:
         required: false
 
@@ -163,15 +165,6 @@ jobs:
           [ -n "$MODEL" ] && args+=(--model "$MODEL")
           claude "${args[@]}" > "$RUNNER_TEMP/claude.json" 2> "$RUNNER_TEMP/claude.err"
           jq -e '.is_error | not' "$RUNNER_TEMP/claude.json" > /dev/null
-
-      - name: Report to the feed
-        env:
-          WEBHOOK: ${{ secrets.SLACK_FEED_WEBHOOK_URL }}
-        run: |
-          [ -n "$WEBHOOK" ] || exit 0
-          gh issue view "$ISSUE" --repo "$REPO" --json number,title,url,labels \
-            | jq --arg repo "$REPO" '{text: "[\($repo)] <\(.url)|#\(.number) \(.title)> → \([.labels[].name] | join(" · "))"}' \
-            | curl -fsS -X POST -H 'Content-Type: application/json' --data @- "$WEBHOOK"
 
       - name: Alert on failure
         if: failure()
