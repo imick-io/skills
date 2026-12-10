@@ -4597,6 +4597,120 @@
       }
     },
     {
+      "id": "team",
+      "nav": "Team",
+      "after": "by-hand",
+      "eyebrow": "More than one person",
+      "title": "Working as a team",
+      "lede": "Two labels keep people out of each other's way. An area says who owns the work. A version says what ships together. They are independent: one version can hold epics from several areas, and one area can have epics on several versions.",
+      "blocks": [
+        {
+          "type": "steps",
+          "title": "Give each person a part of the product",
+          "items": [
+            {
+              "title": "Name the areas",
+              "body": "`docs/agents/team.md` lists each area: its label (`area:<app>`, or `area:<app>:<part>`), the folders it covers and its owner. Add each member under their team with their GitHub handle. Decide who owns the code two areas share, such as a contract package: that is where they collide."
+            },
+            {
+              "title": "One loop per person, scoped by area",
+              "cmd": "npm run agents -- --area=pricing",
+              "body": "Each loop takes only the epics with its area label, and the loose tickets labelled so. Two loops on different areas never share an epic branch, a planning run, a PR or a ticket. Nobody runs an unscoped loop beside them: it takes everything."
+            },
+            {
+              "title": "Let one loop take what has no area",
+              "cmd": "npm run agents -- --area=app,website,none",
+              "body": "`none` covers tickets with no area label. Exactly one person should hold it."
+            },
+            {
+              "title": "Move triage to the GitHub workflow",
+              "body": "A loop scoped to an area never triages, so `AGENTS_TRIAGE=1` stops doing anything. The triage workflow labels each new issue, adds its area and assigns what needs a person to that area's owner."
+            },
+            {
+              "title": "Each person has their own settings",
+              "body": "`.sandcastle/.env` is not committed. Everyone sets their own Claude and GitHub tokens, their own `SLACK_USER_ID` so their loop pings them and not the team, and their own `AGENTS_MODE`: one person can run fast while another stays on standard."
+            },
+            {
+              "title": "One epic, one area",
+              "body": "A feature that needs two areas becomes two epics, one blocked by the other, with the shared change in the first."
+            }
+          ]
+        },
+        {
+          "type": "note",
+          "body": "Areas route work; they do not restrict access. Anyone with write access can still change any folder. To enforce it, use GitHub's own tools: branch protection, required reviews and a CODEOWNERS file."
+        },
+        {
+          "type": "columns",
+          "title": "Same version, or one each?",
+          "items": [
+            {
+              "title": "One version each",
+              "sub": "The default when the work can ship apart",
+              "steps": [
+                {
+                  "title": "Each release is independent",
+                  "body": "With `AGENTS_SUITES=version`, every version is its own branch with its own suites run and its own merge to `main`. One person's unfinished epic never holds the other's release."
+                },
+                {
+                  "title": "Failures are easier to trace",
+                  "body": "The suites run on one stream of work, so a red run points at one person's changes."
+                },
+                {
+                  "title": "The second one absorbs the first",
+                  "body": "Both branches are cut from `main` and the loop keeps each on top of it. Whoever ships second takes in what the first changed."
+                }
+              ]
+            },
+            {
+              "title": "One shared version",
+              "sub": "When one change cannot go out without the other",
+              "steps": [
+                {
+                  "title": "Two epics, one per area",
+                  "body": "Both carry the same `version:<v>` label. The epic that depends on the other is blocked by it."
+                },
+                {
+                  "title": "Everything ships together",
+                  "body": "With `AGENTS_SUITES=version`, nothing of the version reaches `main` until its last epic is closed and its suites are green."
+                },
+                {
+                  "title": "What it costs",
+                  "body": "The faster person waits for the slower one, and a regression is found after the last epic, among everyone's changes."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "title": "Worth knowing",
+          "columns": [
+            "Fact",
+            "What it means"
+          ],
+          "rows": [
+            [
+              "With `AGENTS_SUITES=epic`, a version is only a label",
+              "Each epic merges to `main` on its own, so sharing a version costs nothing. It only groups epics on the roadmap."
+            ],
+            [
+              "A version's name is free text",
+              "`version:v1.2` or `version:pricing-2` both work. Numbers suggest an order; names suit streams that ship when ready."
+            ],
+            [
+              "The version's suites epic has no area",
+              "The loop files \"<v>: the slow suites, then main\" with a version label only. The loop holding `none` runs those suites, on its machine."
+            ],
+            [
+              "The release merge is one person's",
+              "The PR from `version/<v>` to `main` is never merged by a loop. Agree who merges it."
+            ]
+          ]
+        }
+      ]
+    },
+    {
       "id": "settings",
       "nav": "Settings",
       "after": "modes",
