@@ -2,7 +2,7 @@
   "$comment": "Hand-written half of docs/handbook.json. `python3 skills/misc/update-from-upstream/scripts/sync.py regen` merges it with the skills list generated from each SKILL.md. Edit this file, never docs/handbook.json.",
   "intro": {
     "title": "How the skills, labels and agent loop fit together",
-    "lede": "A big idea becomes an initiative of epics. Each epic is briefed, planned into decisions, cut into tickets, built by agents in sandboxes, verified in the running app and merged. Labels on GitHub issues say what each issue is and who acts next. Skills are the commands that move issues along.",
+    "lede": "A big idea becomes an initiative of epics. Each epic is briefed, planned into decisions, cut into tickets, built by agents in sandboxes, verified in the running app and merged. Labels on GitHub issues say what each issue is and who acts next; skills are the commands that move issues along. It works the same on a product you start from nothing and on a codebase you already have.",
     "principles": [
       {
         "tone": "human",
@@ -17,7 +17,7 @@
       {
         "tone": "park",
         "title": "Workflows keep it tidy",
-        "body": "Triage on every new issue, the epic merge gate, and closing what's done."
+        "body": "Triage on a teammate's new issue, the epic merge gate, and closing what's done."
       }
     ]
   },
@@ -40,8 +40,8 @@
   "flows": [
     {
       "id": "main",
-      "title": "The flow, by who acts",
-      "description": "Follow the arrows from the top. Each column is who acts: you in a Claude session, the agent loop running unattended, or a GitHub workflow. Dashed arrows are feedback.",
+      "title": "The standard flow, by who acts",
+      "description": "Work comes in two ways. A big idea you type straight into `/scope-decomposer`: no issue needed. An issue a teammate files is labelled by triage: a bug or a small enhancement goes to the agents at once, anything big comes back to `/scope-decomposer`. Each column is who acts: you in a Claude session, the agent loop running unattended, or a GitHub workflow. Dashed arrows are feedback; a dashed box is a step you can skip. `/product-design` is one: it is only for UX/UI work, an epic whose screens you want to agree before anything is planned. `/brand` is another: it settles the look once per product, only if it has screens, and it can run at any point before the first epic that builds screens.",
       "rows": 14,
       "columns": {
         "youL": 118,
@@ -78,21 +78,21 @@
           "row": 0,
           "lane": "you",
           "title": "Your idea",
-          "sub": "a product or a big feature"
+          "sub": "typed into /scope-decomposer"
         },
         "filed": {
           "col": "gh",
           "row": 0,
           "lane": "gh",
           "title": "Issue filed",
-          "sub": "by you or a teammate"
+          "sub": "by a teammate, or by you"
         },
         "triage": {
           "col": "gh",
           "row": 1,
           "lane": "gh",
           "title": "Auto-triage",
-          "sub": "labels what it is + who acts, in Actions or the loop",
+          "sub": "labels what it is, and who acts",
           "pills": [
             {
               "role": "what",
@@ -105,7 +105,7 @@
           "row": 2,
           "lane": "you",
           "cmd": "/scope-decomposer",
-          "sub": "an initiative of epics",
+          "sub": "an idea or an issue \u2192 epics",
           "pills": [
             {
               "role": "plan",
@@ -118,14 +118,21 @@
           "row": 3,
           "lane": "you",
           "cmd": "/brand",
-          "sub": "once: the look, as DESIGN.md"
+          "sub": "optional: the look, once",
+          "optional": true,
+          "only": {
+            "team": [
+              "product",
+              "frontend"
+            ]
+          }
         },
         "brief": {
           "col": "youL",
           "row": 4,
           "lane": "you",
           "cmd": "/brief",
-          "sub": "your intent; pick the mode",
+          "sub": "your intent; who plans it",
           "pills": [
             {
               "role": "plan",
@@ -138,20 +145,27 @@
           "row": 5,
           "lane": "you",
           "cmd": "/product-design",
-          "sub": "the screens, agreed with you",
+          "sub": "UX/UI epics only: the screens",
           "pills": [
             {
               "role": "plan",
               "label": "needs-design"
             }
-          ]
+          ],
+          "optional": true,
+          "only": {
+            "team": [
+              "product",
+              "frontend"
+            ]
+          }
         },
         "way": {
           "col": "youL",
           "row": 6,
           "lane": "you",
           "cmd": "/wayfinder",
-          "sub": "decisions, with you"
+          "sub": "you decide, one at a time"
         },
         "auto": {
           "col": "loop",
@@ -204,7 +218,7 @@
           "row": 9,
           "lane": "you",
           "title": "Answer what's stuck",
-          "sub": "comment, relabel for agents",
+          "sub": "reply in Slack, or comment",
           "pills": [
             {
               "role": "human",
@@ -231,7 +245,7 @@
           "row": 12,
           "lane": "you",
           "title": "Review & merge",
-          "sub": "the epic PR to main"
+          "sub": "the epic PR, once green"
         },
         "close": {
           "col": "gh",
@@ -347,7 +361,7 @@
               "way.T"
             ]
           ],
-          "label": "manual",
+          "label": "you plan",
           "at": [
             "brief.cx",
             "way.T-22"
@@ -554,7 +568,7 @@
               "verify.T"
             ]
           ],
-          "label": "milestone empty",
+          "label": "all tickets closed",
           "at": [
             "build.cx+20",
             "mid(build.B,verify.T)"
@@ -634,12 +648,14 @@
             ]
           ]
         }
-      ]
+      ],
+      "tab": "Standard",
+      "note": "After `/brief`, an epic takes one of three roads. `autopilot`: the loop plans it and stops at the spec for your approval. No label: you plan it with `/wayfinder` and the loop builds its tickets. `manual`: you plan and build it, and the loop never touches it (see Build it yourself)."
     },
     {
       "id": "fast",
-      "title": "The fast track",
-      "description": "The same flow with fast mode on (`AGENTS_MODE=fast`, or the `fast` label on an epic). The loop takes the steps that waited on you: it approves its own spec, answers what's stuck, resolves conflicts and merges the verified epic. You come in only through the dashed arrows, when it asks. The look stays yours: `/brand`, and `/product-design` on each epic you chose to design first.",
+      "title": "Fast mode",
+      "description": "The standard flow with fast mode on (`AGENTS_MODE=fast`, or the `fast` label on one epic). The loop takes the steps that waited on you: it approves its own spec, answers what's stuck and merges the verified epic. Scoping, the brief and the look stay yours: `/brand` once for a product with screens, and `/product-design`, only for UX/UI work, on each epic you chose to design first. After that you come in only when it asks.",
       "note": "Below `AGENTS_THRESHOLD` (70 by default), it asks you instead of deciding. It always asks before spending money, handling real credentials or personal data, deleting or publishing anything.",
       "rows": 13,
       "columns": {
@@ -677,14 +693,14 @@
           "row": 0,
           "lane": "you",
           "title": "Your idea",
-          "sub": "a product or a big feature"
+          "sub": "typed into /scope-decomposer"
         },
         "filed": {
           "col": "gh",
           "row": 0,
           "lane": "gh",
           "title": "Issue filed",
-          "sub": "by you or a teammate"
+          "sub": "by a teammate, or by you"
         },
         "triage": {
           "col": "gh",
@@ -711,7 +727,7 @@
           "row": 3,
           "lane": "you",
           "cmd": "/brief",
-          "sub": "pick autopilot + fast",
+          "sub": "autopilot, with the fast label",
           "pills": [
             {
               "role": "loop",
@@ -737,26 +753,27 @@
           "row": 4,
           "lane": "you",
           "cmd": "/product-design",
-          "sub": "epics you design first",
+          "sub": "UX/UI epics you design first",
           "pills": [
             {
               "role": "plan",
               "label": "needs-design"
             }
-          ]
+          ],
+          "optional": true,
+          "only": {
+            "team": [
+              "product",
+              "frontend"
+            ]
+          }
         },
         "callSpec": {
           "col": "you",
           "row": 5,
           "lane": "you",
           "title": "Your call",
-          "sub": "only on decisions < 70%",
-          "pills": [
-            {
-              "role": "loop",
-              "label": "agent:asked"
-            }
-          ]
+          "sub": "only on decisions below 70%"
         },
         "approve": {
           "col": "loopR",
@@ -776,7 +793,7 @@
           "row": 6,
           "lane": "loop",
           "title": "Resolves conflicts",
-          "sub": "main \u2194 epic branch, any time"
+          "sub": "main \u2194 epic, in every mode"
         },
         "build": {
           "col": "loopR",
@@ -796,7 +813,7 @@
           "row": 8,
           "lane": "you",
           "title": "Answer one question",
-          "sub": "Slack ping \u2192 comment",
+          "sub": "Reply in Slack, or comment",
           "pills": [
             {
               "role": "loop",
@@ -836,7 +853,7 @@
           "row": 11,
           "lane": "loop",
           "title": "Merges the epic",
-          "sub": "into main, by itself"
+          "sub": "once verified and CI is green"
         },
         "close": {
           "col": "gh",
@@ -1201,12 +1218,13 @@
             ]
           ]
         }
-      ]
+      ],
+      "tab": "Fast"
     },
     {
       "id": "supersonic",
-      "title": "Supersonic",
-      "description": "Fast mode without the waiting, for throwaway MVPs (`AGENTS_MODE=supersonic`, or the `supersonic` label). `/scope-decomposer` writes every epic's brief in its one interview, and asks which epics' screens you design first. Below the threshold, a call that can be undone is assumed instead of asked, and the spec is always approved. The assumptions reach you in one Slack digest a day; comment on an issue to change a call.",
+      "title": "Supersonic mode",
+      "description": "Fast mode without the waiting, for throwaway MVPs (`AGENTS_MODE=supersonic`, or the `supersonic` label). `/scope-decomposer` writes every epic's brief in its one interview, and asks which epics' screens you design first. Below the threshold, a call that can be undone is assumed instead of asked, and the spec is always approved. The assumptions reach you in one Slack digest a day; comment on an issue to change a call. A product with screens still needs `/brand` once: the look is never assumed.",
       "note": "It still stops and waits for money, credentials, personal data, deleting or publishing: those can't be undone. A wrong guess elsewhere costs rework, since your comment becomes a follow-up ticket. Fine for an MVP; not for production work.",
       "rows": 12,
       "columns": {
@@ -1218,14 +1236,14 @@
       "lanes": [
         {
           "name": "You",
-          "sub": "one interview, then a digest",
+          "sub": "an interview, the look, a digest",
           "x": 0,
           "width": 290,
           "tone": "you"
         },
         {
           "name": "Agent loop",
-          "sub": "AGENTS_MODE=supersonic",
+          "sub": "AGENTS_MODE=supersonic, or the label",
           "x": 290,
           "width": 470,
           "tone": "loop"
@@ -1251,7 +1269,7 @@
           "row": 0,
           "lane": "gh",
           "title": "Issue filed",
-          "sub": "by you or a teammate"
+          "sub": "by a teammate, or by you"
         },
         "triage": {
           "col": "gh",
@@ -1298,20 +1316,27 @@
           "row": 4,
           "lane": "you",
           "cmd": "/product-design",
-          "sub": "epics you design first",
+          "sub": "UX/UI epics you design first",
           "pills": [
             {
               "role": "plan",
               "label": "needs-design"
             }
-          ]
+          ],
+          "optional": true,
+          "only": {
+            "team": [
+              "product",
+              "frontend"
+            ]
+          }
         },
         "conflict": {
           "col": "loopL",
           "row": 5,
           "lane": "loop",
           "title": "Resolves conflicts",
-          "sub": "main \u2194 epic branch, any time"
+          "sub": "main \u2194 epic, in every mode"
         },
         "build": {
           "col": "loopR",
@@ -1391,7 +1416,7 @@
           "row": 10,
           "lane": "loop",
           "title": "Merges the epic",
-          "sub": "into main, by itself"
+          "sub": "once verified and CI is green"
         },
         "close": {
           "col": "gh",
@@ -1760,12 +1785,646 @@
             ]
           ]
         }
+      ],
+      "tab": "Supersonic"
+    },
+    {
+      "id": "run-ticket",
+      "tab": "/run-ticket",
+      "title": "/run-ticket: one ticket, built here",
+      "description": "The loop's pipeline for one ticket, in your Claude session instead of a sandbox. You type one command; the session claims the ticket, has one subagent build it and a second review it with the loop's own prompts, and lands it the way the loop would. It works under an epic or outside one, and for a bug. It makes one attempt and asks nothing on the way.",
+      "note": "Your checkout never changes branch: the work happens in a worktree. A ticket built this way is indistinguishable from one the loop built.",
+      "rows": 8,
+      "columns": {
+        "you": 140,
+        "sesL": 385,
+        "sesR": 600,
+        "gh": 850
+      },
+      "lanes": [
+        {
+          "name": "You",
+          "sub": "one command, then the result",
+          "x": 0,
+          "width": 260,
+          "tone": "you"
+        },
+        {
+          "name": "This Claude session",
+          "sub": "one subagent per step",
+          "x": 260,
+          "width": 460,
+          "tone": "loop"
+        },
+        {
+          "name": "GitHub",
+          "sub": "the issue and the repo",
+          "x": 720,
+          "width": 260,
+          "tone": "gh"
+        }
+      ],
+      "nodes": {
+        "start": {
+          "col": "you",
+          "row": 0,
+          "lane": "you",
+          "cmd": "/run-ticket 42",
+          "sub": "under an epic, or not"
+        },
+        "ready": {
+          "col": "gh",
+          "row": 0,
+          "lane": "gh",
+          "title": "Ticket ready",
+          "sub": "open, unblocked, unclaimed",
+          "pills": [
+            {
+              "role": "agent",
+              "label": "ready-for-agent"
+            }
+          ]
+        },
+        "check": {
+          "col": "sesL",
+          "row": 1,
+          "lane": "loop",
+          "title": "Checks it can build",
+          "sub": "clean checkout, services up"
+        },
+        "prepare": {
+          "col": "sesL",
+          "row": 2,
+          "lane": "loop",
+          "title": "Claims it, branches",
+          "sub": "a worktree, off the right base"
+        },
+        "build": {
+          "col": "sesL",
+          "row": 3,
+          "lane": "loop",
+          "title": "Builds it",
+          "sub": "a subagent, the loop's prompt"
+        },
+        "review": {
+          "col": "sesL",
+          "row": 4,
+          "lane": "loop",
+          "title": "Reviews it",
+          "sub": "a second subagent"
+        },
+        "handback": {
+          "col": "you",
+          "row": 4,
+          "lane": "you",
+          "title": "Handed back to you",
+          "sub": "the reason, on the issue",
+          "pills": [
+            {
+              "role": "human",
+              "label": "ready-for-human"
+            }
+          ]
+        },
+        "landEpic": {
+          "col": "sesL",
+          "row": 5,
+          "lane": "loop",
+          "title": "Lands on the epic branch",
+          "sub": "merges, pushes, closes it"
+        },
+        "landPR": {
+          "col": "sesR",
+          "row": 5,
+          "lane": "loop",
+          "title": "Opens the PR",
+          "sub": "to main, with Fixes #N",
+          "pills": [
+            {
+              "role": "human",
+              "label": "ready-for-review"
+            }
+          ]
+        },
+        "epicPR": {
+          "col": "gh",
+          "row": 6,
+          "lane": "gh",
+          "title": "The epic's PR opens",
+          "sub": "if it was the last ticket"
+        },
+        "merge": {
+          "col": "you",
+          "row": 7,
+          "lane": "you",
+          "title": "Review & merge",
+          "sub": "/verify-epic first, on an epic"
+        }
+      },
+      "edges": [
+        {
+          "points": [
+            [
+              "start.R",
+              "start.cy"
+            ],
+            [
+              "check.cx-30",
+              "start.cy"
+            ],
+            [
+              "check.cx-30",
+              "check.T"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "ready.L",
+              "ready.cy"
+            ],
+            [
+              "check.cx+30",
+              "ready.cy"
+            ],
+            [
+              "check.cx+30",
+              "check.T"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "check.cx",
+              "check.B"
+            ],
+            [
+              "prepare.cx",
+              "prepare.T"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "prepare.cx",
+              "prepare.B"
+            ],
+            [
+              "build.cx",
+              "build.T"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "build.cx",
+              "build.B"
+            ],
+            [
+              "review.cx",
+              "review.T"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "build.L",
+              "build.cy"
+            ],
+            [
+              "handback.cx",
+              "build.cy"
+            ],
+            [
+              "handback.cx",
+              "handback.T"
+            ]
+          ],
+          "dash": true,
+          "label": "can't build it",
+          "at": [
+            "mid(handback.cx,build.L)",
+            "build.cy"
+          ]
+        },
+        {
+          "points": [
+            [
+              "review.cx",
+              "review.B"
+            ],
+            [
+              "landEpic.cx",
+              "landEpic.T"
+            ]
+          ],
+          "label": "under an epic",
+          "at": [
+            "review.cx",
+            "mid(review.B,landEpic.T)"
+          ]
+        },
+        {
+          "points": [
+            [
+              "review.R",
+              "review.cy"
+            ],
+            [
+              "landPR.cx",
+              "review.cy"
+            ],
+            [
+              "landPR.cx",
+              "landPR.T"
+            ]
+          ],
+          "label": "no epic",
+          "at": [
+            "landPR.cx",
+            "review.cy"
+          ]
+        },
+        {
+          "points": [
+            [
+              "landEpic.cx",
+              "landEpic.B"
+            ],
+            [
+              "landEpic.cx",
+              "epicPR.cy"
+            ],
+            [
+              "epicPR.L",
+              "epicPR.cy"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "landPR.cx",
+              "landPR.B"
+            ],
+            [
+              "landPR.cx",
+              "merge.cy-12"
+            ],
+            [
+              "merge.R",
+              "merge.cy-12"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "epicPR.cx",
+              "epicPR.B"
+            ],
+            [
+              "epicPR.cx",
+              "merge.cy+12"
+            ],
+            [
+              "merge.R",
+              "merge.cy+12"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "run-epic",
+      "tab": "/run-epic",
+      "title": "/run-epic: a whole epic, built here",
+      "description": "The same pipeline for every ticket of one epic, in your Claude session, for an epic labelled `manual` (the loop never touches those). It takes the ready tickets one at a time, oldest first. A ticket it can't build is handed back and the run goes on to the next. When none is left it opens the epic's PR. `/run-design-epic` is this flow with design rounds between the build and the review.",
+      "note": "It runs for hours without asking anything, so the session needs a mode where tool calls don't prompt. It does not verify the epic: run `/verify-epic` on the PR before you merge.",
+      "rows": 10,
+      "columns": {
+        "you": 140,
+        "sesL": 385,
+        "sesR": 600,
+        "gh": 850
+      },
+      "lanes": [
+        {
+          "name": "You",
+          "sub": "one command, then the result",
+          "x": 0,
+          "width": 260,
+          "tone": "you"
+        },
+        {
+          "name": "This Claude session",
+          "sub": "one ticket at a time",
+          "x": 260,
+          "width": 460,
+          "tone": "loop"
+        },
+        {
+          "name": "GitHub",
+          "sub": "the issue and the repo",
+          "x": 720,
+          "width": 260,
+          "tone": "gh"
+        }
+      ],
+      "nodes": {
+        "start": {
+          "col": "you",
+          "row": 0,
+          "lane": "you",
+          "cmd": "/run-epic 12",
+          "sub": "an epic you build yourself",
+          "pills": [
+            {
+              "role": "plan",
+              "label": "manual"
+            }
+          ]
+        },
+        "check": {
+          "col": "sesL",
+          "row": 1,
+          "lane": "loop",
+          "title": "Checks, starts services",
+          "sub": "then says the plan and starts"
+        },
+        "next": {
+          "col": "sesL",
+          "row": 2,
+          "lane": "loop",
+          "title": "Takes the next ticket",
+          "sub": "ready ones, oldest first"
+        },
+        "prepare": {
+          "col": "sesL",
+          "row": 3,
+          "lane": "loop",
+          "title": "Claims it, branches",
+          "sub": "agent/issue-N, in a worktree"
+        },
+        "build": {
+          "col": "sesL",
+          "row": 4,
+          "lane": "loop",
+          "title": "Builds it",
+          "sub": "a subagent, the loop's prompt"
+        },
+        "review": {
+          "col": "sesL",
+          "row": 5,
+          "lane": "loop",
+          "title": "Reviews it",
+          "sub": "a second subagent"
+        },
+        "handback": {
+          "col": "you",
+          "row": 5,
+          "lane": "you",
+          "title": "Handed back to you",
+          "sub": "the reason; the run goes on",
+          "pills": [
+            {
+              "role": "human",
+              "label": "ready-for-human"
+            }
+          ]
+        },
+        "land": {
+          "col": "sesL",
+          "row": 6,
+          "lane": "loop",
+          "title": "Lands on the epic branch",
+          "sub": "merges, pushes, closes it"
+        },
+        "finish": {
+          "col": "sesL",
+          "row": 7,
+          "lane": "loop",
+          "title": "Opens the epic's PR",
+          "sub": "to main, with Closes #epic"
+        },
+        "verify": {
+          "col": "you",
+          "row": 8,
+          "lane": "you",
+          "cmd": "/verify-epic",
+          "sub": "you run it, before merging"
+        },
+        "gate": {
+          "col": "gh",
+          "row": 8,
+          "lane": "gh",
+          "title": "epic-gate turns green",
+          "sub": "closed \u00b7 no mocks \u00b7 verified"
+        },
+        "merge": {
+          "col": "you",
+          "row": 9,
+          "lane": "you",
+          "title": "Review & merge",
+          "sub": "the epic PR to main"
+        }
+      },
+      "edges": [
+        {
+          "points": [
+            [
+              "start.R",
+              "start.cy"
+            ],
+            [
+              "check.cx",
+              "start.cy"
+            ],
+            [
+              "check.cx",
+              "check.T"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "check.cx",
+              "check.B"
+            ],
+            [
+              "next.cx",
+              "next.T"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "next.cx",
+              "next.B"
+            ],
+            [
+              "prepare.cx",
+              "prepare.T"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "prepare.cx",
+              "prepare.B"
+            ],
+            [
+              "build.cx",
+              "build.T"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "build.cx",
+              "build.B"
+            ],
+            [
+              "review.cx",
+              "review.T"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "build.L",
+              "build.cy"
+            ],
+            [
+              "handback.cx",
+              "build.cy"
+            ],
+            [
+              "handback.cx",
+              "handback.T"
+            ]
+          ],
+          "dash": true,
+          "label": "can't build it",
+          "at": [
+            "mid(handback.cx,build.L)",
+            "build.cy"
+          ]
+        },
+        {
+          "points": [
+            [
+              "review.cx",
+              "review.B"
+            ],
+            [
+              "land.cx",
+              "land.T"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "land.R",
+              "land.cy"
+            ],
+            [
+              "land.R+70",
+              "land.cy"
+            ],
+            [
+              "land.R+70",
+              "next.cy"
+            ],
+            [
+              "next.R",
+              "next.cy"
+            ]
+          ],
+          "label": "more tickets ready",
+          "at": [
+            "land.R+70",
+            "mid(next.cy,land.cy)"
+          ]
+        },
+        {
+          "points": [
+            [
+              "land.cx",
+              "land.B"
+            ],
+            [
+              "finish.cx",
+              "finish.T"
+            ]
+          ],
+          "label": "none left",
+          "at": [
+            "land.cx",
+            "mid(land.B,finish.T)"
+          ]
+        },
+        {
+          "points": [
+            [
+              "finish.L",
+              "finish.cy"
+            ],
+            [
+              "verify.cx",
+              "finish.cy"
+            ],
+            [
+              "verify.cx",
+              "verify.T"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "verify.R",
+              "verify.cy"
+            ],
+            [
+              "gate.L",
+              "gate.cy"
+            ]
+          ]
+        },
+        {
+          "points": [
+            [
+              "gate.cx",
+              "gate.B"
+            ],
+            [
+              "gate.cx",
+              "merge.cy"
+            ],
+            [
+              "merge.R",
+              "merge.cy"
+            ]
+          ]
+        }
       ]
     },
     {
       "id": "by-hand",
-      "title": "A ticket, by hand",
-      "description": "The agent loop's steps for one ticket, run yourself in Claude Code. /claim does the top part: it assigns you, picks the branch by whether the ticket sits under an epic, and switches you to it. Both paths share the build, then split again to land. Dashed arrows are the way back.",
+      "title": "/claim: one ticket, driving each step",
+      "description": "What the loop does for one ticket, run yourself in Claude Code. `/claim` does the whole top part: it assigns you so the loop skips the ticket, updates the epic branch, makes your branch and switches you to it. You then build, review, check and land. `/run-ticket <n>` does every box of this chart in one command.",
       "rows": 11,
       "columns": {
         "youL": 150,
@@ -1808,14 +2467,14 @@
           "row": 1,
           "lane": "you",
           "cmd": "/claim",
-          "sub": "assigns you: the loop skips it"
+          "sub": "assigns you, makes the branch"
         },
         "epicq": {
           "col": "youL",
           "row": 2,
           "lane": "you",
           "title": "Under an epic?",
-          "sub": "its Branch: line names epic/NN-slug"
+          "sub": "/claim reads its Branch: line"
         },
         "updEpic": {
           "col": "youL",
@@ -1864,27 +2523,21 @@
           "row": 8,
           "lane": "you",
           "title": "Checks green",
-          "sub": "typecheck, tests, the prompt's extras"
+          "sub": "typecheck, tests, lint"
         },
         "mergeEpic": {
           "col": "youL",
           "row": 9,
           "lane": "you",
           "title": "Merge into the epic",
-          "sub": "onto origin/epic, then push"
+          "sub": "then push the epic branch"
         },
         "openPR": {
           "col": "youR",
           "row": 9,
           "lane": "you",
           "title": "Open the PR",
-          "sub": "body: Fixes #N",
-          "pills": [
-            {
-              "role": "human",
-              "label": "ready-for-review"
-            }
-          ]
+          "sub": "body: Fixes #N"
         },
         "closed": {
           "col": "gh",
@@ -2174,7 +2827,8 @@
             "mid(ready.B,implement.cy)"
           ]
         }
-      ]
+      ],
+      "tab": "Step by step"
     }
   ],
   "flowLayout": {
@@ -2188,8 +2842,13 @@
   "stages": [
     {
       "title": "Intake",
-      "who": "Workflow",
-      "body": "Anyone files an issue. Automatic triage labels what it is and who acts next, and comments its reasoning: a small enhancement goes to agents with a brief, a bug to debugging, anything big to scoping, anything unclear back to the reporter.",
+      "who": "Workflow, or the loop",
+      "body": "A teammate files an issue and automatic triage labels what it is and who acts next, with its reasoning in a comment. A big idea of your own skips this stage: type it into /scope-decomposer.",
+      "points": [
+        "A small enhancement or a bug goes straight to the agents, with a brief.",
+        "Anything too big for one session is labelled needs-scoping and waits for /scope-decomposer.",
+        "Anything unclear goes back to the reporter (needs-info)."
+      ],
       "tags": [
         {
           "cmd": "/triage"
@@ -2201,19 +2860,47 @@
         {
           "label": "needs-info",
           "role": "what"
+        },
+        {
+          "label": "needs-scoping",
+          "role": "what"
         }
       ]
     },
     {
       "title": "Scope",
       "who": "You + agent",
-      "body": "A big idea, yours or a needs-scoping issue, becomes an initiative with epics. Each epic has one destination, one owner area, its own milestone (NN: Initiative / Epic) and branch (epic/NN-slug), and blocking links to the epics it waits on. New products default to a local-first v1. Every epic carries the initiative's version (version:v1, v1.1, v2\u2026), which the tracker's roadmap shows one at a time. A new product also gets its stack chosen once, recorded as an ADR, and a Design system epic ahead of every epic that builds screens. /brand then chooses the look with you, on three looks of one preview screen, and writes it as DESIGN.md.",
+      "body": "One interview turns a big idea, typed or filed, into an initiative with its epics. Each epic has one destination, one owner area, its own milestone and branch, a version, and links to the epics it waits on.",
+      "points": [
+        {
+          "text": "A new product also gets its stack chosen once (an ADR) and a local-first v1: cloud accounts and deploys wait in a last Go live epic.",
+          "only": {
+            "product": [
+              "greenfield"
+            ]
+          }
+        },
+        {
+          "text": "A product with screens gets a Design system epic ahead of every epic that builds screens.",
+          "only": {
+            "team": [
+              "product",
+              "frontend"
+            ]
+          }
+        },
+        {
+          "text": "On an existing codebase it reads the code first, and the epics cover only what is missing.",
+          "only": {
+            "product": [
+              "brownfield"
+            ]
+          }
+        }
+      ],
       "tags": [
         {
           "cmd": "/scope-decomposer"
-        },
-        {
-          "cmd": "/brand"
         },
         {
           "label": "initiative",
@@ -2232,7 +2919,21 @@
     {
       "title": "Brief",
       "who": "You + agent",
-      "body": "A short, high-level interview per epic captures your must-haves, no-gos and calls already made, saved in the epic's Brief. When the epic changes what people see, it asks whether to design the screens with you first (needs-design). It ends with your choice: manual or autopilot (and fast, if you want it).",
+      "body": "A short interview per epic records your must-haves, your no-gos and the calls already made. It ends with who plans and builds the epic.",
+      "points": [
+        "autopilot: the loop plans it and stops at the spec for your approval.",
+        "No label: you plan it with /wayfinder, and the loop builds the tickets.",
+        "manual: you plan and build it; the loop never touches the epic.",
+        {
+          "text": "An epic that changes what people see can be marked needs-design, to agree its screens first.",
+          "only": {
+            "team": [
+              "product",
+              "frontend"
+            ]
+          }
+        }
+      ],
       "tags": [
         {
           "cmd": "/brief"
@@ -2242,19 +2943,55 @@
           "role": "plan"
         },
         {
-          "label": "needs-design",
+          "label": "autopilot",
           "role": "plan"
         },
         {
-          "label": "autopilot",
+          "label": "manual",
+          "role": "plan"
+        },
+        {
+          "label": "needs-design",
           "role": "plan"
         }
       ]
     },
     {
+      "title": "Design",
+      "who": "You + agent",
+      "body": "Only for UX/UI work, so only for products with screens. /brand settles the look once, as DESIGN.md. On a needs-design epic, /product-design builds the real screens on mock data, and nothing is planned or built until you say you agree.",
+      "points": [
+        "Agreed screens are frozen as screenshots that every later ticket is checked against.",
+        "The Design section below explains each part and why it exists."
+      ],
+      "tags": [
+        {
+          "cmd": "/brand"
+        },
+        {
+          "cmd": "/product-design"
+        },
+        {
+          "label": "needs-design",
+          "role": "plan"
+        }
+      ],
+      "only": {
+        "team": [
+          "product",
+          "frontend"
+        ]
+      }
+    },
+    {
       "title": "Plan",
       "who": "You, or the loop",
-      "body": "Wayfinder charts the decisions an epic needs as tickets and resolves them: with you, one at a time, or alone on autopilot, ending in a spec for your approval. /product-design builds the real UI on mock data until you agree: first on a needs-design epic, where nothing is planned or built until then, and at any point on the others.",
+      "body": "Wayfinder charts the decisions an epic needs, as tickets on a map, and resolves them: with you, one at a time, or alone on autopilot, digging into what it is unsure of.",
+      "points": [
+        "The decisions end in a spec.",
+        "An autopilot spec waits for your approval (spec-approved), with its least confident decisions first.",
+        "An epic blocked by another epic is not planned until that one is closed."
+      ],
       "tags": [
         {
           "cmd": "/wayfinder"
@@ -2263,28 +3000,33 @@
           "cmd": "/dig"
         },
         {
-          "cmd": "/product-design"
+          "label": "wayfinder:map",
+          "role": "plan"
         },
         {
-          "label": "wayfinder:map",
+          "label": "spec",
+          "role": "plan"
+        },
+        {
+          "label": "spec-approved",
           "role": "plan"
         }
       ]
     },
     {
       "title": "Tickets",
-      "who": "Agent",
-      "body": "The spec is cut into tracer-bullet tickets, each in the epic's milestone with its blockers, labelled for agents.",
+      "who": "You + agent, or the loop",
+      "body": "The spec is cut into small tickets, each one a thin slice that works end to end, in the epic's milestone, with the tickets it waits on.",
+      "points": [
+        "By hand you run /to-spec, then /to-tickets, and approve the cut.",
+        "On autopilot the loop cuts them once the spec is approved."
+      ],
       "tags": [
         {
           "cmd": "/to-spec"
         },
         {
           "cmd": "/to-tickets"
-        },
-        {
-          "label": "spec",
-          "role": "plan"
         },
         {
           "label": "ready-for-agent",
@@ -2295,7 +3037,21 @@
     {
       "title": "Build & fix",
       "who": "Agent loop",
-      "body": "The loop picks every ready, unblocked ticket, plans which can run in parallel, and works each in a Docker sandbox: tests first, then a code review. With a DESIGN.md, a ticket that changes screens gets design rounds in between: an agent that didn't build them photographs the ticket's own screens and judges them once; its must-fix findings are fixed and re-checked, three rounds at most, and what is still open or outside the ticket goes to the epic's verify step. Epic tickets land on the epic branch and close; others arrive as PRs. An agent decides what can be undone and says so on the issue; only what needs a person (money, credentials, a call against the brief) goes to one.",
+      "body": "The loop takes every ready, unblocked ticket, several at once, each in its own Docker sandbox: tests first, then a code review by a second agent.",
+      "points": [
+        "An epic's tickets land on the epic branch and close. A ticket outside an epic arrives as a PR for you (ready-for-review).",
+        {
+          "text": "With a DESIGN.md, a ticket that changes screens gets design rounds between the build and the review.",
+          "only": {
+            "team": [
+              "product",
+              "frontend"
+            ]
+          }
+        },
+        "An agent decides what can be undone and says so on the issue. What needs a person (money, credentials, a call against the brief) is handed to you: ready-for-human.",
+        "It can work one version, a few epics, some tickets or one area only."
+      ],
       "tags": [
         {
           "label": "ready-for-agent",
@@ -2308,13 +3064,22 @@
         {
           "label": "ready-for-human",
           "role": "human"
+        },
+        {
+          "label": "ready-for-review",
+          "role": "human"
         }
       ]
     },
     {
       "title": "Verify",
       "who": "Agent loop",
-      "body": "When a milestone has no open tickets, the loop opens the epic's PR and runs verify-epic in the running app: acceptance criteria, stories, API contracts, agreed screens. Failures become bug tickets, the loop fixes them, and verification runs again. A slow suite in test-suites/ that the epic's diff touches gets a Run ticket, run last on the epic branch, before the PR opens or, for a suite added later, before it merges. A suite that needs an emulator or a device runs on the loop's own machine, and its workflow only confirms a green run, once. Each Run ticket shows how long the suite's last run took and how risky skipping it is; a suite over the loop's time limit (60 minutes by default) is handed to you instead of started: run it, send it back to the loop, or skip it.",
+      "body": "When every ticket of an epic is closed, the loop opens the epic's PR and runs verify-epic in the running app: acceptance criteria, user stories, API contracts and the agreed screens.",
+      "points": [
+        "A failure becomes a bug ticket; the loop fixes it and verifies again.",
+        "Slow suites the epic touches run before the PR opens (see Versions and slow suites).",
+        "With local CI on (AGENTS_CI), the loop runs the project's CI itself, once, before verifying."
+      ],
       "tags": [
         {
           "label": "ready-for-agent-debugging",
@@ -2328,12 +3093,20 @@
     },
     {
       "title": "Ship",
-      "who": "You (or fast mode)",
-      "body": "epic-gate turns green when nothing is open, no mocks/ folder is left and verification passed. You merge (fast mode merges for you). The epic closes, then its milestone, then the initiative when it was the last epic.",
+      "who": "You, or fast mode",
+      "body": "epic-gate turns green when nothing is open, no mocks/ folder is left and verification passed. You merge the epic's PR; fast and supersonic modes merge it for you.",
+      "points": [
+        "The epic closes, then its milestone, then the initiative when it was the last epic.",
+        "With suites run once per version, the epic merges into the version branch, and the version's PR to main is always yours."
+      ],
       "tags": [
         {
-          "label": "ready-for-review",
-          "role": "human"
+          "label": "epic",
+          "role": "plan"
+        },
+        {
+          "label": "initiative",
+          "role": "plan"
         }
       ]
     }
@@ -2344,7 +3117,7 @@
       "role": "park",
       "kind": "Transient",
       "means": "Triage hasn't finished",
-      "setBy": "New issue",
+      "setBy": "The triage run, when it starts",
       "next": "Triage runs, or /triage #n"
     },
     {
@@ -2425,7 +3198,7 @@
       "kind": "Who",
       "means": "A person acts next. On a ticket without human-step it means stuck: an agent stopped and handed it over",
       "setBy": "Any skill or the loop",
-      "next": "The assignee acts; in fast mode the loop tries first"
+      "next": "The assignee acts; in fast and supersonic modes the loop tries first. With the Slack bot, your reply in the thread is the answer"
     },
     {
       "name": "human-step",
@@ -2439,8 +3212,8 @@
       "name": "ready-for-review",
       "role": "human",
       "kind": "Who",
-      "means": "A fix PR waits for review",
-      "setBy": "The loop",
+      "means": "A ticket outside an epic has its PR waiting for your review",
+      "setBy": "The loop, /run-ticket, /debug-and-fix",
       "next": "Review the linked PR"
     },
     {
@@ -2449,7 +3222,7 @@
       "kind": "Planning",
       "means": "A big idea, the parent of epics",
       "setBy": "/scope-decomposer",
-      "next": "Closes when its last epic ships"
+      "next": "Closes when its last epic ships and nothing is left under Not yet scoped"
     },
     {
       "name": "epic",
@@ -2480,8 +3253,16 @@
       "role": "plan",
       "kind": "Planning",
       "means": "An epic the loop plans by itself",
-      "setBy": "/brief",
+      "setBy": "/brief; /scope-decomposer on supersonic; /brand for the Design system epic",
       "next": "The loop runs wayfinder on autopilot"
+    },
+    {
+      "name": "manual",
+      "role": "plan",
+      "kind": "Planning",
+      "means": "An epic you plan and build yourself: the loop never plans it, queues its tickets or opens its PR",
+      "setBy": "/brief, or you",
+      "next": "/wayfinder, then /run-epic, /run-ticket or /claim"
     },
     {
       "name": "wayfinder:map",
@@ -2496,8 +3277,8 @@
       "role": "plan",
       "kind": "Planning",
       "means": "A spec, never built directly",
-      "setBy": "/to-spec, autopilot",
-      "next": "Approve it, then /to-tickets"
+      "setBy": "Autopilot planning; /product-design for a UI spec",
+      "next": "Autopilot: approve it (spec-approved) and the loop cuts the tickets. By hand: /to-tickets"
     },
     {
       "name": "spec-approved",
@@ -2536,14 +3317,14 @@
       "role": "loop",
       "kind": "Loop",
       "means": "Fast mode for this one epic",
-      "setBy": "You",
+      "setBy": "You, or /brief",
       "next": "The loop unblocks it by itself"
     },
     {
       "name": "agent:unblocking",
       "role": "loop",
       "kind": "Loop",
-      "means": "Fast mode is working on this issue now",
+      "means": "An agent is answering this issue, or resolving this conflict, right now",
       "setBy": "The loop",
       "next": "Removed when the run ends"
     },
@@ -2551,9 +3332,9 @@
       "name": "agent:asked",
       "role": "loop",
       "kind": "Loop",
-      "means": "Fast mode asked you a question here",
+      "means": "The loop asked you a question here, in any mode",
       "setBy": "The loop",
-      "next": "Comment your answer on the issue"
+      "next": "Reply in its Slack thread, or comment on the issue"
     },
     {
       "name": "supersonic",
@@ -2656,13 +3437,26 @@
           "role": "agent"
         },
         {
-          "via": "claim"
+          "via": "/run-ticket"
         },
         {
-          "via": "implement"
+          "end": "landed, or a PR for you"
+        }
+      ],
+      "note": "/run-ticket does the whole line in one command. The second line is the same steps driven by you: /claim assigns you (the loop then leaves the ticket alone) and makes the branch; under an epic you merge into the epic branch, otherwise you open the PR with Fixes #n.",
+      "alt": [
+        {
+          "label": "ready-for-agent",
+          "role": "agent"
         },
         {
-          "via": "code-review"
+          "via": "/claim"
+        },
+        {
+          "via": "/implement"
+        },
+        {
+          "via": "/code-review"
         },
         {
           "via": "you land it"
@@ -2670,16 +3464,11 @@
         {
           "end": "closed"
         }
-      ],
-      "note": "/claim assigns you (the loop then leaves it alone) and sets up the branch. Under an epic you merge into the epic branch; otherwise you open the PR with Fixes #n. Step by step: docs/build-a-ticket-yourself.md."
+      ]
     },
     {
       "title": "A big idea, on autopilot",
       "steps": [
-        {
-          "label": "needs-scoping",
-          "role": "what"
-        },
         {
           "via": "/scope-decomposer"
         },
@@ -2713,11 +3502,14 @@
           "role": "plan"
         },
         {
-          "via": "/to-tickets"
+          "via": "loop cuts tickets"
         },
         {
           "label": "ready-for-agent",
           "role": "agent"
+        },
+        {
+          "via": "loop builds"
         },
         {
           "via": "verify-epic"
@@ -2728,7 +3520,8 @@
         {
           "end": "closed"
         }
-      ]
+      ],
+      "note": "Typed as an idea, it starts at /scope-decomposer. Filed as an issue, triage labels it needs-scoping first, and that issue becomes the initiative."
     },
     {
       "title": "Fast mode, when the loop is stuck",
@@ -2758,7 +3551,7 @@
           "role": "loop"
         },
         {
-          "via": "you comment"
+          "via": "you reply"
         },
         {
           "label": "ready-for-agent",
@@ -2793,7 +3586,7 @@
   ],
   "modes": {
     "columns": [
-      "Manual",
+      "You plan",
       "Autopilot",
       "Fast",
       "Supersonic"
@@ -2816,7 +3609,7 @@
           ],
           [
             "auto",
-            "Written by /scope-decomposer in its one interview"
+            "Written by /scope-decomposer in its one interview (the Design system epic's by /brand)"
           ]
         ]
       },
@@ -2909,11 +3702,11 @@
         "cells": [
           [
             "you",
-            "You"
+            "You: answer on the issue, or in Slack"
           ],
           [
             "you",
-            "You"
+            "You: answer on the issue, or in Slack"
           ],
           [
             "auto",
@@ -2929,8 +3722,8 @@
         "moment": "main conflicts with the epic branch",
         "cells": [
           [
-            "you",
-            "You (a manual epic is yours)"
+            "auto",
+            "Same as autopilot; yours only on an epic labelled manual"
           ],
           [
             "auto",
@@ -2959,11 +3752,11 @@
           ],
           [
             "auto",
-            "Merged once verify-epic passes and CI is green; a red check becomes a ticket"
+            "Merged once verify-epic passes and CI is green; a red check becomes a ticket. A version's PR to main stays yours"
           ],
           [
             "auto",
-            "Merged once verify-epic passes and CI is green; a red check becomes a ticket"
+            "Merged once verify-epic passes and CI is green; a red check becomes a ticket. A version's PR to main stays yours"
           ]
         ]
       },
@@ -2976,15 +3769,15 @@
           ],
           [
             "none",
-            "A ping when a spec is ready"
+            "Slack: a ping when a spec is ready and a notice when the loop falls asleep; with the Slack bot, a question for each ticket handed back"
           ],
           [
             "none",
-            "A Slack ping per question"
+            "Slack: a question for each thing it can't decide, and a notice when the loop falls asleep"
           ],
           [
             "auto",
-            "One digest a day; pings only for what blocks"
+            "One digest a day, a question only for what blocks, and a notice when the loop falls asleep"
           ]
         ]
       }
@@ -2993,7 +3786,17 @@
       {
         "tone": "loop",
         "title": "The loop always asks",
-        "body": "Fast and supersonic modes always stop for you before spending money, handling real credentials or personal data, deleting or publishing anything, or contradicting the brief. They never touch anything labelled `backlog`."
+        "body": "Fast and supersonic modes always stop for you before spending money, handling real credentials or personal data, deleting or publishing anything, or contradicting the brief. They never touch anything labelled `backlog`, or an epic labelled `manual`."
+      },
+      {
+        "tone": "human",
+        "title": "Answer from Slack",
+        "body": "With a Slack bot (`SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID`, `SLACK_USER_ID`), each question is a message you answer in its thread: your reply goes on the issue as your comment and an agent goes on from it, in every mode. Only your replies count, and one bot serves every project. The bot also posts the loop's alerts, so everything arrives in one channel. Without the bot, questions from fast and supersonic modes, alerts and the sleep notice arrive one way, through the alerts webhook, and you answer on the issue."
+      },
+      {
+        "tone": "human",
+        "title": "When the loop falls asleep",
+        "body": "It posts the moves that restart it, the one that frees the most first, each with what is asked, what it frees and the reply that does it: `#12 <your answer>`, `#12 done` for a step of yours, `#12 run` or `#12 skip` for a long suite. `wake` starts a pass now and `status` says what it is doing. `/why-sleeping` gives the same list in a session."
       },
       {
         "tone": "agent",
@@ -3001,9 +3804,15 @@
         "body": "For a new product, `/scope-decomposer` recommends building the whole first version on your machine (SQLite or Docker Postgres, local storage, a dev login, console email, test-mode payments). Cloud accounts, domains, secrets and deploys wait in one Go live epic, last and blocking nothing, so the loop never stalls on setup only you can do."
       }
     ],
-    "settings": "Set the mode in `.sandcastle/.env`: `AGENTS_MODE=fast` or `AGENTS_MODE=supersonic` for a whole project, or label one epic `fast` or `supersonic`. `AGENTS_THRESHOLD` (70 by default) is the confidence below which the loop asks (fast) or assumes (supersonic). `AGENTS_DESIGN_ROUNDS` (3 by default, 0 for off) is how many rounds of screenshot review and fixes a ticket that changes screens gets."
+    "settings": "Two choices, set apart. Per epic, at the end of `/brief`: you plan it, or the loop does (`autopilot`). Per project, in `.sandcastle/.env`: `AGENTS_MODE=fast` or `AGENTS_MODE=supersonic` hand the loop more of what waits on you; the `fast` and `supersonic` labels do the same for one epic. The first two columns are the loop's normal mode.",
+    "title": "How much waits on you"
   },
   "groups": [
+    {
+      "id": "find",
+      "title": "Finding your way",
+      "description": "What to do next, why the loop stopped, and which skill fits."
+    },
     {
       "id": "plan",
       "title": "Planning",
@@ -3016,8 +3825,8 @@
     },
     {
       "id": "design",
-      "title": "Design & code quality",
-      "description": "Shared vocabulary and reviews for the code's shape."
+      "title": "Code design & quality",
+      "description": "Shared vocabulary and reviews for the shape of the code. The product's look is /brand and /product-design, under Planning."
     },
     {
       "id": "think",
@@ -3027,7 +3836,7 @@
     {
       "id": "ops",
       "title": "Setup & upkeep",
-      "description": "Project setup, the tracker page, repo hygiene."
+      "description": "Project setup, upgrades, the tracker page, repo hygiene."
     },
     {
       "id": "wip",
@@ -3074,7 +3883,7 @@
         "product-design",
         "wayfinder"
       ],
-      "summary": "A short, high-level interview per epic that captures what you already want, asks whether its screens are designed with you first, then sets manual or autopilot."
+      "summary": "A short, high-level interview per epic that captures what you already want, asks whether its screens are designed with you first, then sets who plans and builds it."
     },
     "wayfinder": {
       "group": "plan",
@@ -3113,9 +3922,9 @@
         "to-tickets"
       ],
       "next": [
-        "wayfinder",
-        "to-tickets"
-      ]
+        "wayfinder"
+      ],
+      "summary": "Only for UX/UI work: builds an epic's real screens with you on mock data until you agree, then writes the UI spec and the tickets that make them production code."
     },
     "to-spec": {
       "group": "plan",
@@ -3272,14 +4081,14 @@
       "summary": "Run once per project: issue tracker, label vocabulary, team and areas, domain docs, triage workflow, agent loop, epic gate, tracker page."
     },
     "ask-imick": {
-      "group": "ops"
+      "group": "find"
     },
     "tracker": {
       "group": "ops",
       "summary": "Builds the tracker page: what waits on you, the epics' roadmap, each epic's board and blocking graph, the backlog, and which slow test suites went stale."
     },
     "whats-next": {
-      "group": "ops",
+      "group": "find",
       "next": [
         "setup-imick-skills",
         "brief",
@@ -3290,11 +4099,11 @@
       ]
     },
     "why-sleeping": {
-      "group": "ops",
+      "group": "find",
       "next": [
         "brief",
-        "triage",
-        "claim"
+        "claim",
+        "whats-next"
       ]
     },
     "wizard": {
@@ -3370,7 +4179,6 @@
     "run-epic": {
       "group": "build",
       "uses": [
-        "claim",
         "implement",
         "debug-and-fix",
         "code-review"
@@ -3393,29 +4201,31 @@
     "update-imick-skills": {
       "group": "ops",
       "uses": [
-        "whats-next"
+        "wizard"
       ],
-      "next": [
-        "whats-next"
-      ],
-      "summary": "Upgrades a project to the latest imick-skills release: skills, new skills on offer, the loop's files merged with local changes, tracker, labels and the release notes' steps, as a PR."
+      "summary": "Upgrades a project to the latest imick-skills release: skills, new skills on offer, the loop's files merged with local changes, tracker, labels and the release notes' steps, walking you through the ones outside the repo (a Slack app, local CI), as a PR."
     }
   },
   "branches": [
     {
       "branch": "epic/NN-slug",
       "holds": "Everything for one epic",
-      "mergesInto": "main, through the epic PR"
+      "mergesInto": "main, through the epic PR (the version branch, with AGENTS_SUITES=version)"
     },
     {
       "branch": "agent/issue-n",
-      "holds": "One agent's ticket, briefly",
+      "holds": "One ticket of an epic, briefly",
       "mergesInto": "The epic branch"
     },
     {
       "branch": "feat/n, fix/n",
       "holds": "A ticket outside any epic",
       "mergesInto": "main, through its PR"
+    },
+    {
+      "branch": "version/<v>",
+      "holds": "A version's epics, when the slow suites run once per version",
+      "mergesInto": "main, through a PR you merge: the release"
     },
     {
       "branch": "design/NN-slug",
@@ -3449,12 +4259,1305 @@
       "says": "Where verify-epic finds the running app"
     },
     {
+      "file": "docs/agents/design-capture.md",
+      "says": "How to start the app and photograph a screen, for design reviews"
+    },
+    {
+      "file": "test-suites/",
+      "says": "One file per slow suite: its command, what it covers, how it runs"
+    },
+    {
       "file": ".github/workflows/",
       "says": "Triage; the epic gate and closing chain"
     },
     {
       "file": ".sandcastle/",
-      "says": "The agent loop; secrets and the mode in .env"
+      "says": "The agent loop, its prompts and the sandbox setup"
+    },
+    {
+      "file": ".sandcastle/.env",
+      "says": "Secrets, the mode and every loop setting (see Settings)"
+    }
+  ],
+  "guides": [
+    {
+      "id": "start",
+      "nav": "Start",
+      "after": "use",
+      "eyebrow": "Where to begin",
+      "title": "A new project, or one you already have",
+      "lede": "Setup is the same wizard either way. What differs is what scoping adds: a new product gets its stack, a local-first v1 and its look chosen up front; an existing codebase is read first and keeps what it has.",
+      "blocks": [
+        {
+          "type": "columns",
+          "items": [
+            {
+              "title": "A new project",
+              "sub": "From an empty repo to agents building",
+              "steps": [
+                {
+                  "title": "Install the skills",
+                  "body": "Into the repo, committed: agents in the loop's sandbox see only the repo.",
+                  "cmd": "npx skills@latest add imick-io/skills",
+                  "only": {
+                    "role": [
+                      "builder"
+                    ]
+                  }
+                },
+                {
+                  "title": "Set the project up",
+                  "body": "One question at a time: tracker, labels, team and areas, then the parts you want: triage, the agent loop, epic PRs, the tracker page, slow suites. Push to `main` and add the secrets.",
+                  "cmd": "/setup-imick-skills",
+                  "only": {
+                    "role": [
+                      "builder"
+                    ]
+                  }
+                },
+                {
+                  "title": "Scope the idea",
+                  "body": "One interview. It asks the stack once, proposes a local-first v1 with a Go live epic last, and files an initiative with its epics, each on a version.",
+                  "cmd": "/scope-decomposer \"<your idea>\"",
+                  "only": {
+                    "role": [
+                      "contributor"
+                    ]
+                  }
+                },
+                {
+                  "title": "Choose the look",
+                  "body": "Only if the product has screens. It writes `DESIGN.md` and briefs the Design system epic that every screen epic waits on.",
+                  "cmd": "/brand",
+                  "only": {
+                    "team": [
+                      "product",
+                      "frontend"
+                    ]
+                  }
+                },
+                {
+                  "title": "Brief each epic",
+                  "body": "Your must-haves and no-gos, whether to design its screens first, and who plans and builds it.",
+                  "cmd": "/brief",
+                  "only": {
+                    "role": [
+                      "contributor"
+                    ]
+                  }
+                },
+                {
+                  "title": "Start the loop",
+                  "body": "It plans the autopilot epics, builds tickets, verifies each epic and opens its PR.",
+                  "cmd": "npm run agents",
+                  "only": {
+                    "role": [
+                      "builder"
+                    ]
+                  }
+                }
+              ],
+              "only": {
+                "product": [
+                  "greenfield"
+                ]
+              }
+            },
+            {
+              "title": "An existing project",
+              "sub": "Adding the skills to code that already runs",
+              "steps": [
+                {
+                  "title": "Install the skills",
+                  "body": "The same command, committed to the repo.",
+                  "cmd": "npx skills@latest add imick-io/skills",
+                  "only": {
+                    "role": [
+                      "builder"
+                    ]
+                  }
+                },
+                {
+                  "title": "Set the project up",
+                  "body": "The same wizard. It reads what is there: your CI, how your tests get their services, a glossary or ADRs. Take only the parts you want: the loop, epic PRs and the tracker page are each optional.",
+                  "cmd": "/setup-imick-skills",
+                  "only": {
+                    "role": [
+                      "builder"
+                    ]
+                  }
+                },
+                {
+                  "title": "Bring work in",
+                  "body": "File issues and let triage label them, or scope anything bigger than one session. Scoping reads the code first, so epics cover only what is missing. No stack question and no local-first v1: the product already runs somewhere.",
+                  "cmd": "/scope-decomposer \"<the feature>\"",
+                  "only": {
+                    "role": [
+                      "contributor"
+                    ]
+                  }
+                },
+                {
+                  "title": "Choose the look, if you want it enforced",
+                  "body": "For screens with no `DESIGN.md`. The preview is a dev-only route in your app. Scoping then adds a Design system epic ahead of the new screen epics only, and its lint guard starts with every existing file marked pending, cleaned up folder by folder.",
+                  "cmd": "/brand",
+                  "only": {
+                    "team": [
+                      "product",
+                      "frontend"
+                    ]
+                  }
+                },
+                {
+                  "title": "Brief, then start the loop",
+                  "body": "As for a new project. `/whats-next` says what to do at any point.",
+                  "cmd": "/brief"
+                }
+              ],
+              "only": {
+                "product": [
+                  "brownfield"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "title": "Where work comes in",
+          "mono": [
+            1
+          ],
+          "columns": [
+            "You have",
+            "Do this",
+            "What happens"
+          ],
+          "rows": [
+            [
+              "A big idea, in your head",
+              "/scope-decomposer \"<idea>\"",
+              "No issue needed. It files the initiative and its epics itself."
+            ],
+            [
+              "A big ask someone filed",
+              "/scope-decomposer #<issue>",
+              "Triage labelled it `needs-scoping`. That issue becomes the initiative."
+            ],
+            [
+              "A small change",
+              "File an issue",
+              "Triage writes a brief and labels it `ready-for-agent`. The loop builds it on `feat/N` and opens a PR for you to merge."
+            ],
+            [
+              "A bug",
+              "File an issue",
+              "Triage labels it `ready-for-agent-debugging`. The loop reproduces it, fixes it with a regression test and opens a PR."
+            ],
+            [
+              "Something tiny, no issue",
+              "/implement",
+              "Built in your session on the current branch: tests first, then a review."
+            ],
+            [
+              "No idea what's next",
+              "/whats-next",
+              "Reads the tracker and names your next move. `/ask-imick` answers which skill fits."
+            ]
+          ],
+          "only": {
+            "role": [
+              "contributor"
+            ]
+          }
+        },
+        {
+          "type": "note",
+          "body": "Automatic triage runs on issues filed by org members and collaborators, in a GitHub workflow or inside the loop (`AGENTS_TRIAGE=1`). An issue you label yourself is left as you labelled it."
+        }
+      ]
+    },
+    {
+      "id": "scenarios",
+      "nav": "Scenarios",
+      "after": "start",
+      "eyebrow": "Real situations",
+      "title": "You join a team. What now?",
+      "lede": "The same project, seen from three seats. Choose your team in the selector to keep only your case.",
+      "blocks": [
+        {
+          "type": "steps",
+          "title": "You join the backend team",
+          "only": {
+            "team": [
+              "backend"
+            ]
+          },
+          "items": [
+            {
+              "title": "Clone the repo: nothing to install",
+              "body": "The skills are committed in the repo, so Claude Code has them as soon as you open it there. Ask for your GitHub handle to be added to `docs/agents/team.md`, under your team. That file names your area and the folders it covers."
+            },
+            {
+              "title": "Ask what is waiting",
+              "cmd": "/whats-next",
+              "body": "It reads the tracker and names your next one to three moves: a question the loop asked, a spec to approve, a PR to review, the next step of an epic."
+            },
+            {
+              "title": "Do not write tickets, or set labels",
+              "body": "An epic's tickets are cut from its spec, by `/to-tickets` or by the loop. For a bug or a small change, file a plain issue: triage labels it, adds its area and writes the brief an agent builds from. For anything bigger than one session, run `/scope-decomposer`.",
+              "only": {
+                "role": [
+                  "contributor"
+                ]
+              }
+            },
+            {
+              "title": "Build a ticket, or leave it to the loop",
+              "cmd": "/run-ticket <n>",
+              "body": "Take a `ready-for-agent` ticket in your area. The command claims it, builds it tests first, has it reviewed and lands it. `/debug-and-fix #<n>` does the same for a bug. When a loop already runs for your area it takes every unassigned ticket, so do not start a second loop on that area.",
+              "only": {
+                "role": [
+                  "builder"
+                ]
+              }
+            },
+            {
+              "title": "Watch two labels",
+              "body": "`ready-for-human`, assigned to you, is a question or a step only a person can take. `ready-for-review` is a PR for you to review and merge."
+            },
+            {
+              "title": "What you can skip",
+              "body": "`/brand`, `/product-design` and the design rounds exist only for work with screens."
+            }
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "You join the frontend team",
+          "only": {
+            "team": [
+              "frontend"
+            ]
+          },
+          "items": [
+            {
+              "title": "Clone the repo: nothing to install",
+              "body": "The skills are committed in the repo, so Claude Code has them as soon as you open it there. Ask for your GitHub handle to be added to `docs/agents/team.md`, under your team. That file names your area and the folders it covers."
+            },
+            {
+              "title": "Ask what is waiting",
+              "cmd": "/whats-next",
+              "body": "It reads the tracker and names your next one to three moves: a question the loop asked, a spec to approve, a PR to review, the next step of an epic."
+            },
+            {
+              "title": "Read what your screens are checked against",
+              "body": "`DESIGN.md` holds the look. A lint guard fails raw HTML controls, colour literals and one-off values outside the shared components. On an epic designed first, the agreed screenshots are the bar for every ticket.",
+              "only": {
+                "role": [
+                  "builder"
+                ]
+              }
+            },
+            {
+              "title": "Know why a screen epic waits",
+              "body": "Every epic that builds screens waits on the Design system epic. An epic labelled `needs-design` is not planned or built until its screens are agreed with `/product-design`."
+            },
+            {
+              "title": "Do not write tickets, or set labels",
+              "body": "An epic's tickets are cut from its spec, by `/to-tickets` or by the loop. For a bug or a small change, file a plain issue: triage labels it, adds its area and writes the brief an agent builds from. For anything bigger than one session, run `/scope-decomposer`.",
+              "only": {
+                "role": [
+                  "contributor"
+                ]
+              }
+            },
+            {
+              "title": "Build a ticket, or a whole epic",
+              "cmd": "/run-ticket <n>",
+              "body": "As for any ticket: claimed, built tests first, reviewed, landed. For an epic labelled `manual` that has screens, `/run-design-epic <epic>` adds the design rounds on each ticket.",
+              "only": {
+                "role": [
+                  "builder"
+                ]
+              }
+            },
+            {
+              "title": "Watch two labels",
+              "body": "`ready-for-human`, assigned to you, is a question or a step only a person can take. `ready-for-review` is a PR for you to review and merge."
+            }
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "You join the product team",
+          "only": {
+            "team": [
+              "product"
+            ]
+          },
+          "items": [
+            {
+              "title": "Clone the repo: nothing to install",
+              "body": "The skills are committed in the repo, so Claude Code has them as soon as you open it there. Ask for your GitHub handle to be added to `docs/agents/team.md`, under your team. That file names your area and the folders it covers."
+            },
+            {
+              "title": "Bring an idea in",
+              "cmd": "/scope-decomposer \"<idea>\"",
+              "body": "One interview turns it into an initiative with its epics, each on a version. No issue is needed first. A small ask is different: file an issue and triage takes it.",
+              "only": {
+                "role": [
+                  "contributor"
+                ]
+              }
+            },
+            {
+              "title": "Brief each epic",
+              "cmd": "/brief",
+              "body": "Your must-haves and no-gos, whether its screens are designed first, and who plans and builds it.",
+              "only": {
+                "role": [
+                  "contributor"
+                ]
+              }
+            },
+            {
+              "title": "Agree the look and the screens",
+              "cmd": "/product-design #<epic>",
+              "body": "`/brand` settles the look once, when the product has no `DESIGN.md`. On an epic labelled `needs-design` you iterate on the real screens, and nothing is planned until you say you agree.",
+              "only": {
+                "role": [
+                  "contributor"
+                ]
+              }
+            },
+            {
+              "title": "Approve the specs",
+              "body": "An autopilot spec waits for you, its least confident decisions first. Add `spec-approved` to accept it, or comment to ask for changes. It is one of the few labels that are yours.",
+              "only": {
+                "role": [
+                  "contributor"
+                ]
+              }
+            },
+            {
+              "title": "Follow the work",
+              "cmd": "/whats-next",
+              "body": "It names what waits on you. The tracker page shows the roadmap one version at a time. You build nothing: the loop and the engineers do."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "design",
+      "nav": "Design",
+      "after": "stages",
+      "eyebrow": "The look, and screens first",
+      "title": "The design flow",
+      "lede": "A product built screen by screen on a stock theme ends up looking like the stock theme, and repainting it later is an epic of its own. The design flow settles the look once, before the first screen, and puts an epic's screens in front of you before anything is planned. It is only for UX/UI work: `/product-design` never plans a backend, an API or a data model, and a project with no screens skips all three parts.",
+      "blocks": [
+        {
+          "type": "steps",
+          "title": "1. The look, once per product",
+          "items": [
+            {
+              "title": "Choose it",
+              "body": "A short interview (who uses it, three words for how it should feel, products you admire), then three different looks of one preview screen. You pick or mix; it then builds the navigation and one page of each kind. The result is `DESIGN.md`: tokens for the agents that build, prose for the agents that review.",
+              "cmd": "/brand"
+            },
+            {
+              "title": "The Design system epic",
+              "body": "`/scope-decomposer` adds it to any product with screens, and `/brand` writes its brief. It puts the tokens, the shared components, the shell and a lint guard in code, and blocks every epic that builds screens. The guard fails raw HTML controls, colour literals and one-off values outside the shared components, so no reviewer has to."
+            }
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "2. Screens first, per epic",
+          "items": [
+            {
+              "title": "Mark the epic",
+              "body": "`/brief` asks, on an epic that changes what people see, whether to design it first: recommended for a new screen or flow. While `needs-design` is on, the loop plans and builds nothing under that epic, in every mode."
+            },
+            {
+              "title": "Build the screens with you",
+              "body": "The real screens, at their real route, on mock data kept in a `mocks/` folder. You iterate live; only you call it agreed.",
+              "cmd": "/product-design #<epic>"
+            },
+            {
+              "title": "Say \"we agree\"",
+              "body": "It freezes screenshots on a `design/NN-slug` branch, the bar every ticket is checked against. It writes a UI spec, cuts the tickets (a foundation, one per screen, one that replaces the mocks with the real API) and removes the label. The epic gate stays red while a `mocks/` folder is left."
+            }
+          ]
+        },
+        {
+          "type": "steps",
+          "title": "3. Review, on every ticket that changes screens",
+          "items": [
+            {
+              "title": "Design rounds in the loop",
+              "body": "With a `DESIGN.md`, an agent that did not build the screens photographs the ticket's own screens, at desktop and phone width, light and dark, and judges them once. Must-fix findings that are the ticket's own are fixed and re-checked, three rounds at most (`AGENTS_DESIGN_ROUNDS`). The ticket then lands; what is still open, or outside the ticket, is listed on the epic."
+            },
+            {
+              "title": "The whole epic, once",
+              "body": "Every screen the epic changed is judged together, against the agreed screenshots or `DESIGN.md`, and the listed findings are checked. A must-fix that still shows becomes a bug.",
+              "cmd": "/verify-epic"
+            },
+            {
+              "title": "In your own session",
+              "body": "The same rounds on an epic labelled `manual`, with the pictures on one page you can open.",
+              "cmd": "/run-design-epic <epic>"
+            }
+          ]
+        },
+        {
+          "type": "note",
+          "body": "The reviewer needs the app to start inside the sandbox: `.sandcastle/sandbox-setup.sh` starts what it needs, and `docs/agents/design-capture.md` says how to sign in and photograph a route. Without a `DESIGN.md` on the branch, the loop runs no design rounds."
+        }
+      ],
+      "only": {
+        "team": [
+          "product",
+          "frontend"
+        ]
+      }
+    },
+    {
+      "id": "versions",
+      "nav": "Versions",
+      "after": "design",
+      "eyebrow": "Releases",
+      "title": "Versions and slow suites",
+      "lede": "Every epic carries one version label: `version:v1`, `version:v1.1`, `version:v2`. Slow suites are the tests too long, or too special, to run on every PR. One setting, `AGENTS_SUITES`, decides whether they run before each epic merges or once per version.",
+      "blocks": [
+        {
+          "type": "cards",
+          "title": "Versions",
+          "items": [
+            {
+              "title": "Who sets it",
+              "body": "`/scope-decomposer` asks once which version the initiative is for and labels every epic. Move the label by hand when an epic slips."
+            },
+            {
+              "title": "Where you see it",
+              "body": "The tracker's roadmap shows one version at a time. An epic with no version, or one waiting on a later version, is flagged."
+            },
+            {
+              "title": "Run one version",
+              "body": "`npm run agents -- --version=v1.1` works only that version's epics, those labelled later included, and exits when they are all closed."
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "body": "A slow suite is a test command your project already has: end-to-end flows on an emulator, a benchmark, a long integration run. The skills never write those tests. They record each suite in one file, then decide when it runs and what happens to the result."
+        },
+        {
+          "type": "table",
+          "title": "A slow suite: who does what",
+          "columns": [
+            "Step",
+            "Who",
+            "What happens"
+          ],
+          "rows": [
+            [
+              "Name the suites",
+              "You, once, in `/setup-imick-skills`",
+              "The wizard reads your CI for tests that do not belong on every PR: a job over 20 minutes, an emulator or a device, a workflow that only runs on a schedule, a `test:slow` or e2e script. It drafts one file per suite and you confirm each one."
+            ],
+            [
+              "Describe a suite",
+              "The file `test-suites/<name>.md`",
+              "Its `command`, the paths it `covers` (what it depends on, not only what it tests), how long it `takes`, and `runs-via`: who can run it."
+            ],
+            [
+              "Add one later",
+              "You",
+              "Write another file in `test-suites/` by hand. On a project with no suites yet, `/update-imick-skills` offers to draft them from CI."
+            ],
+            [
+              "Ask for a run",
+              "`/to-tickets`, or the loop",
+              "When an epic touches paths a suite covers, a ticket `Run <name>`, labelled `suite-run`, is cut with the epic's tickets and blocked by all of them, so it runs last. The loop adds any the epic's real diff calls for. You never file one for an epic."
+            ],
+            [
+              "Run it",
+              "Whoever `runs-via` names",
+              "`sandbox`: an agent, in its sandbox. `host`: the loop, on its own machine, for an emulator or a device. `workflow <file>`: a GitHub Actions workflow the agent starts. `human`: you, and the ticket is `ready-for-human`."
+            ],
+            [
+              "Read the result",
+              "The agent",
+              "Green closes the Run ticket with the commit and the time it took. Red files one bug per failure; the Run ticket waits on them, then runs again."
+            ],
+            [
+              "Decide on a long one",
+              "You",
+              "A suite expected to take more than `AGENTS_SUITE_MAX_MINUTES` (60) is not started. The loop gives you its time and its risk: reply `run` or `skip` in Slack, or run it yourself."
+            ],
+            [
+              "See what is stale",
+              "The tracker page",
+              "Its Test suites tab lists each suite, its last green run, and whether `main` changed what it covers since."
+            ]
+          ]
+        },
+        {
+          "type": "columns",
+          "items": [
+            {
+              "title": "AGENTS_SUITES=epic",
+              "sub": "The default: suites before each epic merges",
+              "steps": [
+                {
+                  "title": "Epics branch off main",
+                  "body": "Each epic's PR goes to `main`."
+                },
+                {
+                  "title": "Suites follow the diff",
+                  "body": "When an epic's tickets are closed, each suite whose `covers` match what the epic changed gets a Run ticket, run on the epic branch."
+                },
+                {
+                  "title": "The PR waits for them",
+                  "body": "It opens once they are closed; then CI, `/verify-epic`, and the merge."
+                },
+                {
+                  "title": "What it costs",
+                  "body": "`main` is releasable after every epic, and a long suite runs once per epic that touches it."
+                }
+              ]
+            },
+            {
+              "title": "AGENTS_SUITES=version",
+              "sub": "Suites once, on the whole version",
+              "steps": [
+                {
+                  "title": "A version branch",
+                  "body": "The loop cuts `version/<v>` from `main` and files one extra epic, `<v>: the slow suites, then main`."
+                },
+                {
+                  "title": "Epics merge into it",
+                  "body": "Each epic of the version branches off `version/<v>` and its PR merges back there, with no Run tickets of its own."
+                },
+                {
+                  "title": "Suites at the end",
+                  "body": "When the version's last epic is closed, each stale suite gets one Run ticket on `version/<v>`. Their bugs are fixed there."
+                },
+                {
+                  "title": "You release",
+                  "body": "The loop opens the PR from `version/<v>` to `main` and asks you. You merge it, in every mode: that merge is the release."
+                }
+              ]
+            }
+          ],
+          "only": {
+            "role": [
+              "builder"
+            ]
+          }
+        },
+        {
+          "type": "table",
+          "title": "Before you switch to version",
+          "columns": [
+            "Know this",
+            "Why"
+          ],
+          "rows": [
+            [
+              "Make your pull-request workflows also run on `version/**`",
+              "Otherwise an epic's PR into the version branch gets no checks."
+            ],
+            [
+              "Nothing of the version reaches `main` until the release merge",
+              "Regressions between epics show up after the last one, not after each."
+            ],
+            [
+              "A version that already has a closed epic keeps the per-epic behaviour",
+              "It was already landing on `main`. The next version starts on its own branch."
+            ],
+            [
+              "It pairs with local CI (`AGENTS_CI`)",
+              "Only the version's PR meets the checks `main` requires."
+            ]
+          ],
+          "only": {
+            "role": [
+              "builder"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "by-hand",
+      "nav": "By hand",
+      "after": "versions",
+      "eyebrow": "Without the loop",
+      "title": "Build it yourself",
+      "lede": "The loop is one way to build a ticket. Each step it takes is also a command you can run in a Claude session. Pick a tab by how much of it you want to drive.",
+      "blocks": [
+        {
+          "type": "flows",
+          "ids": [
+            "run-ticket",
+            "run-epic",
+            "by-hand"
+          ]
+        },
+        {
+          "type": "table",
+          "mono": [
+            1
+          ],
+          "columns": [
+            "I want to",
+            "Run",
+            "What it does"
+          ],
+          "rows": [
+            [
+              "Fix a bug by hand",
+              "/debug-and-fix #42",
+              "Claims it, reproduces it, fixes it with a regression test and opens the PR. When the fix needs a person it leaves a diagnosis instead."
+            ],
+            [
+              "Build a whole epic that has screens",
+              "/run-design-epic 12",
+              "`/run-epic` plus design rounds on each ticket."
+            ],
+            [
+              "Point the loop at some work only",
+              "npm run agents -- --tickets=42,43",
+              "The unattended loop, scoped. Also `--epic=12`, `--version=v1.1`, `--area=mobile`. It exits when that work is done."
+            ],
+            [
+              "Do small work that has no ticket",
+              "/implement",
+              "Tests first, then a review, on your current branch. No claim and no PR."
+            ]
+          ],
+          "title": "Other ways to build"
+        },
+        {
+          "type": "note",
+          "body": "Two things keep the loop off your work. The `manual` label on an epic: it never plans it, queues its tickets or opens its PR. An assignee on a ticket: `/claim` and `/run-ticket` set it, and the loop skips anything assigned."
+        }
+      ],
+      "only": {
+        "role": [
+          "builder"
+        ]
+      }
+    },
+    {
+      "id": "team",
+      "nav": "Team",
+      "after": "by-hand",
+      "eyebrow": "More than one person",
+      "title": "Working as a team",
+      "lede": "Two labels keep people out of each other's way. An area says who owns the work. A version says what ships together. They are independent: one version can hold epics from several areas, and one area can have epics on several versions.",
+      "blocks": [
+        {
+          "type": "steps",
+          "title": "Give each person a part of the product",
+          "items": [
+            {
+              "title": "Name the areas",
+              "body": "`docs/agents/team.md` lists each area: its label (`area:<app>`, or `area:<app>:<part>`), the folders it covers and its owner. Add each member under their team with their GitHub handle. Decide who owns the code two areas share, such as a contract package: that is where they collide."
+            },
+            {
+              "title": "One loop per person, scoped by area",
+              "cmd": "npm run agents -- --area=pricing",
+              "body": "Each loop takes only the epics with its area label, and the loose tickets labelled so. Two loops on different areas never share an epic branch, a planning run, a PR or a ticket. Nobody runs an unscoped loop beside them: it takes everything."
+            },
+            {
+              "title": "Let one loop take what has no area",
+              "cmd": "npm run agents -- --area=app,website,none",
+              "body": "`none` covers tickets with no area label. Exactly one person should hold it."
+            },
+            {
+              "title": "Move triage to the GitHub workflow",
+              "body": "A loop scoped to an area never triages, so `AGENTS_TRIAGE=1` stops doing anything. The triage workflow labels each new issue, adds its area and assigns what needs a person to that area's owner."
+            },
+            {
+              "title": "Each person has their own settings",
+              "body": "`.sandcastle/.env` is not committed. Everyone sets their own Claude and GitHub tokens, their own `SLACK_USER_ID` so their loop pings them and not the team, and their own `AGENTS_MODE`: one person can run fast while another stays on standard."
+            },
+            {
+              "title": "One epic, one area",
+              "body": "A feature that needs two areas becomes two epics, one blocked by the other, with the shared change in the first."
+            }
+          ]
+        },
+        {
+          "type": "note",
+          "body": "Areas route work; they do not restrict access. Anyone with write access can still change any folder. To enforce it, use GitHub's own tools: branch protection, required reviews and a CODEOWNERS file."
+        },
+        {
+          "type": "columns",
+          "title": "Same version, or one each?",
+          "items": [
+            {
+              "title": "One version each",
+              "sub": "The default when the work can ship apart",
+              "steps": [
+                {
+                  "title": "Each release is independent",
+                  "body": "With `AGENTS_SUITES=version`, every version is its own branch with its own suites run and its own merge to `main`. One person's unfinished epic never holds the other's release."
+                },
+                {
+                  "title": "Failures are easier to trace",
+                  "body": "The suites run on one stream of work, so a red run points at one person's changes."
+                },
+                {
+                  "title": "The second one absorbs the first",
+                  "body": "Both branches are cut from `main` and the loop keeps each on top of it. Whoever ships second takes in what the first changed."
+                }
+              ]
+            },
+            {
+              "title": "One shared version",
+              "sub": "When one change cannot go out without the other",
+              "steps": [
+                {
+                  "title": "Two epics, one per area",
+                  "body": "Both carry the same `version:<v>` label. The epic that depends on the other is blocked by it."
+                },
+                {
+                  "title": "Everything ships together",
+                  "body": "With `AGENTS_SUITES=version`, nothing of the version reaches `main` until its last epic is closed and its suites are green."
+                },
+                {
+                  "title": "What it costs",
+                  "body": "The faster person waits for the slower one, and a regression is found after the last epic, among everyone's changes."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "title": "Worth knowing",
+          "columns": [
+            "Fact",
+            "What it means"
+          ],
+          "rows": [
+            [
+              "With `AGENTS_SUITES=epic`, a version is only a label",
+              "Each epic merges to `main` on its own, so sharing a version costs nothing. It only groups epics on the roadmap."
+            ],
+            [
+              "A version's name is free text",
+              "`version:v1.2` or `version:pricing-2` both work. Numbers suggest an order; names suit streams that ship when ready."
+            ],
+            [
+              "The version's suites epic has no area",
+              "The loop files \"<v>: the slow suites, then main\" with a version label only. The loop holding `none` runs those suites, on its machine."
+            ],
+            [
+              "The release merge is one person's",
+              "The PR from `version/<v>` to `main` is never merged by a loop. Agree who merges it."
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "settings",
+      "nav": "Settings",
+      "after": "modes",
+      "eyebrow": "Reference",
+      "title": "Settings and commands",
+      "lede": "The loop reads `.sandcastle/.env` when it starts, so restart it after a change. Only the credentials are required. `.sandcastle/.env.example` carries the same list with comments.",
+      "blocks": [
+        {
+          "type": "table",
+          "title": "Commands",
+          "mono": [
+            0
+          ],
+          "columns": [
+            "Command",
+            "What it does"
+          ],
+          "rows": [
+            [
+              "npm run agents",
+              "The loop, until you stop it: plans autopilot epics, builds, fixes, verifies."
+            ],
+            [
+              "npm run agents:awake",
+              "The same, keeping a Mac awake while it runs."
+            ],
+            [
+              "npm run agents:stop",
+              "Lets the tickets in flight land, then exits. Ctrl-C stops at once and releases its claims."
+            ],
+            [
+              "npm run agents -- --once",
+              "A single pass."
+            ],
+            [
+              "npm run agents -- --dry-run",
+              "What the next pass would do, changing nothing. Safe beside a running loop."
+            ],
+            [
+              "npm run agents -- --no-planning",
+              "Build only: no autopilot planning."
+            ],
+            [
+              "npm run agents -- --version=v1.1",
+              "Only that version's epics. Exits when they are closed."
+            ],
+            [
+              "npm run agents -- --epic=12,14",
+              "Only these epics. Exits when they are closed."
+            ],
+            [
+              "npm run agents -- --tickets=31,32",
+              "Only these tickets. Exits when none is left to build."
+            ],
+            [
+              "npm run agents -- --area=mobile",
+              "Only this area's epics and tickets: one area per machine. Runs until stopped."
+            ],
+            [
+              "npm run agents -- --ci",
+              "Tries the local CI command once, on `main`, changing nothing."
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "title": "Credentials",
+          "mono": [
+            0
+          ],
+          "columns": [
+            "Variable",
+            "Default",
+            "What it does"
+          ],
+          "rows": [
+            [
+              "CLAUDE_CODE_OAUTH_TOKEN",
+              "required",
+              "Lets the agents use your Claude subscription. From `claude setup-token`; it lasts a year. The triage workflow needs it as a repo secret too."
+            ],
+            [
+              "ANTHROPIC_API_KEY",
+              "unset",
+              "Use it instead of the token to bill an API key."
+            ],
+            [
+              "GH_TOKEN",
+              "required",
+              "A fine-grained token the agents use to read and comment on issues. Pushes and PRs use your own `gh` login."
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "title": "Mode and decisions",
+          "mono": [
+            0
+          ],
+          "columns": [
+            "Variable",
+            "Default",
+            "What it does"
+          ],
+          "rows": [
+            [
+              "AGENTS_MODE",
+              "normal",
+              "`fast`: the loop answers what waits on you when confident, approves a confident spec and merges verified epics. `supersonic`: it also assumes what can be undone."
+            ],
+            [
+              "AGENTS_THRESHOLD",
+              "70",
+              "The confidence, out of 100, below which fast mode asks and supersonic assumes. Autopilot planning uses 75 unless you set this."
+            ],
+            [
+              "AGENTS_DIGEST_HOURS",
+              "24",
+              "How often supersonic mode sends its digest of assumptions."
+            ],
+            [
+              "AGENTS_EPIC_GATE",
+              "epic",
+              "`epic`: an epic blocked by another holds back all its tickets. `ticket`: only tickets with their own blockers wait."
+            ],
+            [
+              "AGENTS_TRIAGE",
+              "off",
+              "`1` triages new issues inside the loop instead of the GitHub workflow: no Actions minutes, but nothing is triaged while the loop is off."
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "title": "Pace and machine",
+          "mono": [
+            0
+          ],
+          "columns": [
+            "Variable",
+            "Default",
+            "What it does"
+          ],
+          "rows": [
+            [
+              "AGENTS_MAX_PARALLEL",
+              "3",
+              "How many tickets build at once, one sandbox each."
+            ],
+            [
+              "AGENTS_MACHINE_MAX",
+              "no limit",
+              "Caps sandboxes on the whole machine, every project's loop counted. Set it in each project when loops share a machine."
+            ],
+            [
+              "AGENTS_IDLE_MINUTES",
+              "45",
+              "The longest the loop sleeps with nothing to do."
+            ],
+            [
+              "AGENTS_POLL_MINUTES",
+              "2",
+              "While asleep, how often it checks GitHub and Slack and wakes on a change. `0` turns it off."
+            ],
+            [
+              "AGENTS_RETRY_MINUTES",
+              "5",
+              "The first wait after a failed pass or a failed ticket; it doubles each time."
+            ],
+            [
+              "AGENTS_LIMIT_SLEEP_MINUTES",
+              "60",
+              "How long it sleeps after hitting a usage limit."
+            ],
+            [
+              "AGENTS_SANDBOX",
+              "bind",
+              "`isolated` copies the repo into each sandbox instead of mounting it: installs take seconds instead of minutes on Docker Desktop for Mac."
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "title": "Checks, CI and suites",
+          "mono": [
+            0
+          ],
+          "columns": [
+            "Variable",
+            "Default",
+            "What it does"
+          ],
+          "rows": [
+            [
+              "AGENTS_CHECK",
+              "unset",
+              "A lint or format command run in each ticket's sandbox after the review, for example `pnpm lint`. A red result gets one fix."
+            ],
+            [
+              "AGENTS_CI",
+              "unset",
+              "Local CI: the project's CI command, run by the loop once per finished epic, in a sandbox, instead of GitHub Actions on the epic branches. A red run becomes a bug."
+            ],
+            [
+              "AGENTS_CI_MAX_MINUTES",
+              "60",
+              "A local CI run longer than this counts as red."
+            ],
+            [
+              "AGENTS_SUITES",
+              "epic",
+              "`epic`: slow suites run before each epic merges. `version`: once per version, on a version branch."
+            ],
+            [
+              "AGENTS_SUITE_MAX_MINUTES",
+              "60",
+              "A suite expected to take longer is asked about, not started. `0` means no limit."
+            ],
+            [
+              "AGENTS_VERIFY_SKIP",
+              "docs, *.md, .sandcastle, .claude, tracker",
+              "Changes to these paths alone keep an epic's last green verification."
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "title": "Design review",
+          "mono": [
+            0
+          ],
+          "columns": [
+            "Variable",
+            "Default",
+            "What it does"
+          ],
+          "rows": [
+            [
+              "AGENTS_DESIGN_ROUNDS",
+              "3",
+              "Rounds of screenshot review and re-check on a ticket that changes screens. `0` turns them off."
+            ],
+            [
+              "AGENTS_DESIGN_FILES",
+              "*.tsx, *.jsx, *.vue, *.svelte, *.astro, *.css, *.scss",
+              "Changed files that mean a ticket changes screens."
+            ],
+            [
+              "AGENTS_DESIGN_KEEP_DAYS",
+              "7",
+              "How long a closed ticket keeps its screenshots in `.sandcastle/design/`."
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "title": "Slack",
+          "mono": [
+            0
+          ],
+          "columns": [
+            "Variable",
+            "Default",
+            "What it does"
+          ],
+          "rows": [
+            [
+              "SLACK_BOT_TOKEN",
+              "unset",
+              "With the two below, the bot posts everything the loop says (alerts, questions, the sleep notice) in one channel, and your thread replies go on the issue."
+            ],
+            [
+              "SLACK_CHANNEL_ID",
+              "unset",
+              "The channel the bot posts in. Invite the bot to it."
+            ],
+            [
+              "SLACK_USER_ID",
+              "unset",
+              "Your member ID: you are mentioned, and only your replies count."
+            ],
+            [
+              "SLACK_ALERTS_WEBHOOK_URL",
+              "unset",
+              "The fallback, one way: used without the bot, or when the bot's post fails. The triage and token-check workflows also post through it."
+            ],
+            [
+              "AGENTS_SLEEP_NOTICE",
+              "on",
+              "`0` silences the notice the loop posts when it falls asleep with work waiting on you."
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "title": "Models and labels",
+          "mono": [
+            0
+          ],
+          "columns": [
+            "Variable",
+            "Default",
+            "What it does"
+          ],
+          "rows": [
+            [
+              "AGENTS_PLANNER_MODEL",
+              "claude-opus-5-5",
+              "Planning, design critique, answering what's stuck, conflicts."
+            ],
+            [
+              "AGENTS_WORKER_MODEL",
+              "claude-sonnet-5",
+              "Builds, fixes, reviews, suites, CI and triage."
+            ],
+            [
+              "AGENTS_LABEL_BUILD, _BUG, _HUMAN, _REVIEW, _MANUAL, _BACKLOG, _NEEDS_INFO",
+              "the standard names",
+              "Renames a label the loop uses, when your tracker already has other names. Only the loop reads these: the tracker page keeps the standard names."
+            ]
+          ]
+        },
+        {
+          "type": "table",
+          "title": "Outside .env",
+          "mono": [],
+          "columns": [
+            "Where",
+            "Name",
+            "What it does"
+          ],
+          "rows": [
+            [
+              "GitHub secrets",
+              "`CLAUDE_CODE_OAUTH_TOKEN`, `SLACK_ALERTS_WEBHOOK_URL`",
+              "For the triage and token-check workflows."
+            ],
+            [
+              "GitHub variable",
+              "`CLAUDE_TOKEN_CREATED`",
+              "The token's creation date, so you are warned 30 days before it expires."
+            ],
+            [
+              "Tracker hosting",
+              "`TRACKER_USER`, `TRACKER_PASSWORD`, `GITHUB_TOKEN`, `TRACKER_REPO`",
+              "The login for the hosted tracker page and the read-only token it builds with."
+            ],
+            [
+              ".sandcastle/.env",
+              "Any name listed in `docs/agents/preview.md`",
+              "What `/verify-epic` needs to reach a protected preview."
+            ]
+          ]
+        }
+      ],
+      "only": {
+        "role": [
+          "builder"
+        ]
+      }
+    }
+  ],
+  "labelNote": {
+    "title": "You don't set labels. The skills and the loop do.",
+    "body": "Triage labels a new issue. Each skill labels what it creates and what it hands on, and the loop moves a ticket from one label to the next as it works. The table below is for reading where an issue stands, not a list of things to do. Only a few labels are yours to set, because each one is a decision:",
+    "yours": [
+      {
+        "label": "spec-approved",
+        "role": "plan",
+        "when": "to approve an autopilot spec (fast and supersonic modes do it for you)"
+      },
+      {
+        "label": "backlog",
+        "role": "park",
+        "when": "to park an issue or an epic for later"
+      },
+      {
+        "label": "fast",
+        "role": "loop",
+        "when": "or `supersonic`, to speed up one epic; `/brief` offers it"
+      },
+      {
+        "label": "version:*",
+        "role": "plan",
+        "when": "to move an epic that slips to a later version"
+      },
+      {
+        "label": "ready-for-agent",
+        "role": "agent",
+        "when": "to send a stuck ticket back after you answered it in a comment. Answer in its Slack thread and an agent does this for you"
+      }
+    ]
+  },
+  "selectors": [
+    {
+      "id": "product",
+      "title": "Product",
+      "default": "greenfield",
+      "options": [
+        {
+          "id": "greenfield",
+          "label": "Greenfield",
+          "sub": "A product started from nothing"
+        },
+        {
+          "id": "brownfield",
+          "label": "Brownfield",
+          "sub": "A codebase that already runs"
+        }
+      ]
+    },
+    {
+      "id": "flow",
+      "title": "Flow",
+      "default": "fast",
+      "options": [
+        {
+          "id": "standard",
+          "label": "Standard",
+          "sub": "You approve specs and merge",
+          "flow": "main",
+          "modes": [
+            "You plan",
+            "Autopilot"
+          ]
+        },
+        {
+          "id": "fast",
+          "label": "Fast",
+          "sub": "The loop decides when confident",
+          "flow": "fast",
+          "modes": [
+            "Fast"
+          ]
+        },
+        {
+          "id": "supersonic",
+          "label": "Supersonic",
+          "sub": "It also assumes what can be undone",
+          "flow": "supersonic",
+          "modes": [
+            "Supersonic"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "team",
+      "title": "Team",
+      "default": "all",
+      "options": [
+        {
+          "id": "all",
+          "label": "Everyone",
+          "sub": "Every part of the page",
+          "all": true
+        },
+        {
+          "id": "product",
+          "label": "Product",
+          "sub": "Scope, briefs, the look, the screens"
+        },
+        {
+          "id": "frontend",
+          "label": "Frontend",
+          "sub": "Builds the screens"
+        },
+        {
+          "id": "backend",
+          "label": "Backend",
+          "sub": "APIs, data, jobs: no design steps"
+        }
+      ]
+    },
+    {
+      "id": "role",
+      "title": "Your part",
+      "multiple": true,
+      "default": "contributor,builder",
+      "options": [
+        {
+          "id": "contributor",
+          "label": "Contributor to the product",
+          "sub": "Files issues, adds ideas, briefs epics"
+        },
+        {
+          "id": "builder",
+          "label": "Also building the code",
+          "sub": "Runs the loop, or builds tickets"
+        }
+      ]
     }
   ]
 }

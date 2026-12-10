@@ -4,6 +4,8 @@ The practical checklist: from an empty repo to agents shipping your epics. For t
 
 Commands run in the project's folder unless said otherwise. `/something` means typing it in a Claude Code session opened in that folder.
 
+> **Adding the skills to a project that already runs?** Setup is the same (`/setup-imick-skills` reads your CI, tests and docs, and every part after the labels is optional). Then file issues for triage, or run `/scope-decomposer "<the feature>"`: it reads the code first, so epics cover only what is missing, with no stack question and no local-first v1. A product with screens and no `DESIGN.md` gets `/brand` and a Design system epic ahead of the new screen epics only. The [handbook](https://imick.io/skills#start) puts the two paths side by side.
+
 ## The short version
 
 ```text
@@ -109,6 +111,7 @@ npm run agents                    # until you stop it: plans autopilot epics, bu
 npm run agents -- --once          # a single pass
 npm run agents -- --no-planning   # build only
 npm run agents -- --dry-run       # what the next pass would do, changing nothing
+npm run agents -- --ci            # try the local CI command (AGENTS_CI) once, on main, changing nothing
 npm run agents -- --epic=12,14    # only these epics; stops once they're closed
 npm run agents -- --version=v1.1  # only the epics labelled version:v1.1, those added later included
 npm run agents -- --tickets=31,32 # only these tickets; stops once none is left to build
@@ -147,6 +150,8 @@ An epic's PR is ready when **`epic-gate`** is green: no open tickets, no `mocks/
 | `ready-for-review` | A fix PR waiting | Review and merge |
 | A green `epic-gate` | An epic ready to ship | Review and merge |
 | `#triage-alerts` in Slack | A failed run, a stuck issue, or a token expiring | Follow the message |
+| A question from the loop in Slack | Something only you can decide or give | Reply in its thread (with the Slack bot), or comment on the issue |
+| "The loop is asleep" in Slack | Nothing the loop may do; the moves that restart it, with what each frees | Reply in the thread: `#12 <your answer>`, `#12 done`, `wake` |
 
 `/ask-imick` answers "which skill now?" at any point.
 
