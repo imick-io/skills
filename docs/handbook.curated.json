@@ -3791,7 +3791,7 @@
       {
         "tone": "human",
         "title": "Answer from Slack",
-        "body": "With a Slack bot (`SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID`, `SLACK_USER_ID`), each question is a message you answer in its thread: your reply goes on the issue as your comment and an agent goes on from it, in every mode. Only your replies count, and one bot serves every project. Without the bot, questions from fast and supersonic modes and the sleep notice arrive one way, through the alerts webhook, and you answer on the issue."
+        "body": "With a Slack bot (`SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID`, `SLACK_USER_ID`), each question is a message you answer in its thread: your reply goes on the issue as your comment and an agent goes on from it, in every mode. Only your replies count, and one bot serves every project. The bot also posts the loop's alerts, so everything arrives in one channel. Without the bot, questions from fast and supersonic modes, alerts and the sleep notice arrive one way, through the alerts webhook, and you answer on the issue."
       },
       {
         "tone": "human",
@@ -5334,19 +5334,9 @@
           ],
           "rows": [
             [
-              "SLACK_ALERTS_WEBHOOK_URL",
-              "unset",
-              "One-way alerts: a usage limit, a ticket that keeps failing, questions, the sleep notice."
-            ],
-            [
-              "SLACK_FEED_WEBHOOK_URL",
-              "unset",
-              "Every triage decision, as a feed."
-            ],
-            [
               "SLACK_BOT_TOKEN",
               "unset",
-              "With the two below, turns on answers from Slack: questions are posted by the bot and your thread replies go on the issue."
+              "With the two below, the bot posts everything the loop says (alerts, questions, the sleep notice) in one channel, and your thread replies go on the issue."
             ],
             [
               "SLACK_CHANNEL_ID",
@@ -5357,6 +5347,11 @@
               "SLACK_USER_ID",
               "unset",
               "Your member ID: you are mentioned, and only your replies count."
+            ],
+            [
+              "SLACK_ALERTS_WEBHOOK_URL",
+              "unset",
+              "The fallback, one way: used without the bot, or when the bot's post fails. The triage and token-check workflows also post through it."
             ],
             [
               "AGENTS_SLEEP_NOTICE",
@@ -5406,7 +5401,7 @@
           "rows": [
             [
               "GitHub secrets",
-              "`CLAUDE_CODE_OAUTH_TOKEN`, `SLACK_FEED_WEBHOOK_URL`, `SLACK_ALERTS_WEBHOOK_URL`",
+              "`CLAUDE_CODE_OAUTH_TOKEN`, `SLACK_ALERTS_WEBHOOK_URL`",
               "For the triage and token-check workflows."
             ],
             [
