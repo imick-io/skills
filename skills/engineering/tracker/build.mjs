@@ -1034,6 +1034,7 @@ details.fold-key > summary { cursor: pointer; color: var(--muted); font-size: 13
 .ep.designing .ep-status { color: #fff; background: var(--design); }
 .ep.needs-you { border-color: var(--you); box-shadow: 0 0 0 1.5px var(--you); }
 .ep.yours .ep-status { color: #fff; background: var(--you); }
+.ep.scope { --c: var(--queued); --cs: var(--queued-soft); border-style: dashed; border-top-style: solid; }
 .ep.stub { --c: var(--blocked); border-style: dashed; border-top-width: 1px; padding: 8px 10px; opacity: .9; }
 .ep.stub .ep-title { font-weight: 500; font-size: 14px; }
 .ep.stub.later { border-color: var(--triage); }
@@ -1729,6 +1730,14 @@ function renderRoadmap() {
     cols[i].forEach((e, k) => pos.set(e.number, k));
     function bary(e) { const ps = e.blockedBy.filter((b) => pos.has(b)).map((b) => pos.get(b)); return ps.length ? ps.reduce((s, p) => s + p, 0) / ps.length : 1e6; }
   }
+  // A version's tickets to scope (needs-scoping, in no epic, parked or not) are
+  // epics nobody has written yet: a last, dashed column, so the version shows
+  // the work it still has to plan, not only what is planned.
+  const toScope = DATA.versions.includes(view) ? DATA.tickets.filter((t) => !t.epic && t.what === 'needs-scoping' && t.version === view && !isDone(t)) : [];
+  const scopeCol = toScope.length ? '<div class="rm-col"><div class="rm-step">To scope</div>' + toScope.map((t) =>
+    '<div class="ep scope"><div class="ep-title"><a class="n" href="' + t.url + '" target="_blank">#' + t.number + '</a><span>' + esc(t.title) + '</span></div>' +
+    '<span class="ep-status">To scope' + (t.status === 'backlog' ? ' · parked' : '') + '</span>' +
+    '<div class="unplanned">Not an epic yet: <code>/scope-decomposer</code> turns it into epics and their tickets.</div></div>').join('') + '</div>' : '';
   const stepName = (i) => stubs.size && i === 0 ? 'From elsewhere' : view === 'backlog' ? (i === base ? 'Parked' : 'Parked · step ' + (i - base + 1)) : i === base ? 'Now' : 'Step ' + (i - base + 1);
   $('rm').innerHTML = '<svg class="lines" id="rm-lines"></svg>' + cols.map((list, i) => '<div class="rm-col"><div class="rm-step">' + stepName(i) + '</div>' + list.map((e) => {
     if (i === 0 && stubs.size) return stubCard(e, shown.some((x) => x.blockedBy.includes(e.number) && laterVersion(x, e)));
@@ -1752,7 +1761,7 @@ function renderRoadmap() {
       (after.length ? '<div class="ep-meta">after ' + after.join(', ') + '</div>' : '') +
       (unblocks(e).length ? '<div class="ep-meta">then ' + unblocks(e).map(ref).join(', ') + '</div>' : '') +
       (e.total ? chips : '<div class="unplanned">Not planned yet: no tickets.</div>') + '</div>';
-  }).join('') + '</div>').join('') || '<div class="empty" style="margin:8px">Nothing in this view.</div>';
+  }).join('') + '</div>').join('') + scopeCol || '<div class="empty" style="margin:8px">Nothing in this view.</div>';
   $('rm').querySelectorAll('.ep[id^="ep-"]').forEach((el) => {
     const n = Number(el.id.slice(3));
     el.addEventListener('mouseenter', () => focusEpic(n));
