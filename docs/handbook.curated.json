@@ -4098,6 +4098,20 @@
         "update-imick-skills"
       ]
     },
+    "away": {
+      "group": "ops",
+      "next": [
+        "back",
+        "why-sleeping"
+      ]
+    },
+    "back": {
+      "group": "ops",
+      "next": [
+        "why-sleeping",
+        "whats-next"
+      ]
+    },
     "why-sleeping": {
       "group": "find",
       "next": [

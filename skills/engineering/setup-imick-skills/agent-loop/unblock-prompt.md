@@ -8,7 +8,7 @@ It waits on a person (`ready-for-human`), but this issue runs in the agent loop'
 
 2. **Find the question.** What exactly stops an agent from going on: a decision, a missing fact, an action only a person can take (an account, a secret, a payment, access)?
 
-3. **The human already answered** when a comment from a person is newer than the last AI comment. Their answer wins, at 100%: apply it (step 5).
+3. **The human already answered** when a comment from a person is newer than the last AI comment. Their answer wins, at 100%: apply it (step 5). A comment starting `> 🧭 *PM decision*` is the PM's (`/away`), deciding for them while they're away: apply it the same way, unless a comment from the person came after it.
 
 4. **Otherwise, answer it yourself**, with your **confidence**: the likelihood the human accepts your answer as is.
    - At or above **{{THRESHOLD}}%**: decide it. Research what you're unsure of first: read `.claude/skills/dig/SKILL.md` and follow it, then re-score.
