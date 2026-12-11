@@ -5219,6 +5219,38 @@
       "url": "https://github.com/imick-io/skills/tree/main/skills/engineering/ask-imick"
     },
     {
+      "name": "away",
+      "group": "ops",
+      "summary": "Put a PM agent on duty while you're away (asleep, a weekend) - it keeps the agent loop running and busy, decides what can be undone, sends stuck work back to the agents, and asks you in Slack only what it can't settle, then reports when you're back.",
+      "description": "Put a PM agent on duty while you're away (asleep, a weekend) - it keeps the agent loop running and busy, decides what can be undone, sends stuck work back to the agents, and asks you in Slack only what it can't settle, then reports when you're back. Use when the user says they're leaving, going to bed, away until a time, or types /away; /back ends it.",
+      "runs": [
+        "auto"
+      ],
+      "uses": [],
+      "next": [
+        "back",
+        "why-sleeping"
+      ],
+      "source": "iMick",
+      "url": "https://github.com/imick-io/skills/tree/main/skills/engineering/away"
+    },
+    {
+      "name": "back",
+      "group": "ops",
+      "summary": "End the PM's watch that /away started - it stops the PM, files its \"while you were away\" report, and shows what it decided, fixed and asked, and what waits on you. The agent loop keeps running.",
+      "description": "End the PM's watch that /away started - it stops the PM, files its \"while you were away\" report, and shows what it decided, fixed and asked, and what waits on you. The agent loop keeps running. Use when the user says they're back, or types /back.",
+      "runs": [
+        "auto"
+      ],
+      "uses": [],
+      "next": [
+        "why-sleeping",
+        "whats-next"
+      ],
+      "source": "iMick",
+      "url": "https://github.com/imick-io/skills/tree/main/skills/engineering/back"
+    },
+    {
       "name": "brand",
       "group": "plan",
       "summary": "Chooses a product's look with you, once: three radically different looks of one preview screen, then your pick written as DESIGN.md, the tokens, type and components every screen is built from and reviewed against.",
