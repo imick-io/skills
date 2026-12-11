@@ -1,5 +1,15 @@
 # imick-skills
 
+## 1.36.0
+
+### Minor Changes
+
+- [#151](https://github.com/imick-io/skills/pull/151) [`287d5bd`](https://github.com/imick-io/skills/commit/287d5bd363289634454db42a6a9fc39f6d0dcd73) Thanks [@imick-io](https://github.com/imick-io)! - Supersonic mode now merges a standalone ticket's PR by itself, as it already did for verified epics. Each pass, the loop takes every PR it opened with "Fixes #n" whose ticket waits in `ready-for-review`. A PR behind `main` gets `main` merged in, so CI reruns on today's code. A green PR then merges and closes its ticket. A red check, a conflict with `main`, or a merge GitHub refuses is asked of you in Slack, once per commit. Before this, these PRs waited for you in every mode.
+  
+  The tracker has a new **Pull requests** tab: every open PR and whether it can merge now. Its badge counts the PRs ready to merge, like the Specs tab's. Reinstall the loop files and `tracker/build.mjs` to get both.
+
+- [#152](https://github.com/imick-io/skills/pull/152) [`051641f`](https://github.com/imick-io/skills/commit/051641f88323a04b25e7fd8873d0cd1f2c1c05d2) Thanks [@imick-io](https://github.com/imick-io)! - The tracker's roadmap now shows a version's tickets to scope. A ticket labelled `needs-scoping`, in no epic, with that version's `version:` label, gets a card in a last, dashed **To scope** column, parked or not. Before, a version whose next work wasn't scoped yet looked empty or finished on the roadmap. Reinstall `tracker/build.mjs` to get it.
+
 ## 1.35.1
 
 ### Patch Changes
