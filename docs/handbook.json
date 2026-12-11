@@ -1225,7 +1225,7 @@
     {
       "id": "supersonic",
       "title": "Supersonic mode",
-      "description": "Fast mode without the waiting, for throwaway MVPs (`AGENTS_MODE=supersonic`, or the `supersonic` label). `/scope-decomposer` writes every epic's brief in its one interview, and asks which epics' screens you design first. Below the threshold, a call that can be undone is assumed instead of asked, and the spec is always approved. The assumptions reach you in one Slack digest a day; comment on an issue to change a call. A product with screens still needs `/brand` once: the look is never assumed.",
+      "description": "Fast mode without the waiting, for throwaway MVPs (`AGENTS_MODE=supersonic`, or the `supersonic` label). `/scope-decomposer` writes every epic's brief in its one interview, and asks which epics' screens you design first. Below the threshold, a call that can be undone is assumed instead of asked, and the spec is always approved. A standalone ticket's PR merges itself once it's up to date with `main` and CI is green. The assumptions reach you in one Slack digest a day; comment on an issue to change a call. A product with screens still needs `/brand` once: the look is never assumed.",
       "note": "It still stops and waits for money, credentials, personal data, deleting or publishing: those can't be undone. A wrong guess elsewhere costs rework, since your comment becomes a follow-up ticket. Fine for an MVP; not for production work.",
       "rows": 12,
       "columns": {

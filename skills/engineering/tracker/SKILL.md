@@ -9,6 +9,7 @@ description: Build and open the issue tracker page, a snapshot of the repo's Git
 
 - **Action items**: everything waiting on a person (`ready-for-human`, `ready-for-review`, epics to brief, specs to approve, finished epics whose PR waits for a merge), with each issue's acceptance-criteria checklist and how many open issues it holds up, directly or down the chain.
 - **Specs**: each spec, whether it's approved, and the decisions it lists.
+- **Pull requests**: every open PR, ready to merge first (checks green, no conflict), then red checks, conflicts, checks running and drafts, with the issues each closes. The tab's badge counts the PRs ready to merge. In supersonic mode, a PR the loop will merge by itself says so, and one whose last commit is three days old or more says to re-run CI first.
 - **Roadmap** (the page it opens on, and the one built to be the only one you need): the open epics in dependency order, the window wide, with their status, progress and tickets. Reading down the page:
   - **Waiting on you**: what is stuck on you, most held up first, each with why: `money`, `access`, `your call`, `verify call`, `suite`, `your step`, or the loop's own business (`sandbox`, `design`, `conflict`), which can usually go back to the agents.
   - The **Loop** panel (below).
