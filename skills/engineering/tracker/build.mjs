@@ -129,18 +129,33 @@ function matchesGlob(file, glob) {
   return new RegExp(`^${glob.includes("/") ? "" : "(.*/)?"}${re}$`).test(file);
 }
 
-// Open PRs by head branch, for an epic's "merge" status.
-// Each with the state of its last commit's checks (SUCCESS, FAILURE, PENDING…),
-// when the token can read them; without, the PRs alone.
+// Open PRs, for an epic's "merge" status (by head branch) and the Pull requests
+// tab. Each with the state of its last commit's checks (SUCCESS, FAILURE,
+// PENDING…), when the token can read them; without, the PRs alone.
 async function fetchOpenPrs(REPO) {
   const query = (ci) => graphql(`query($owner: String!, $name: String!) {
     repository(owner: $owner, name: $name) {
-      pullRequests(first: 100, states: OPEN) { nodes { number url title headRefName ${ci ? "commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }" : ""} } }
+      pullRequests(first: 100, states: OPEN, orderBy: { field: CREATED_AT, direction: ASC }) { nodes {
+        number url title headRefName baseRefName isDraft mergeable createdAt body
+        closingIssuesReferences(first: 5) { nodes { number } }
+        commits(last: 1) { nodes { commit { committedDate ${ci ? "statusCheckRollup { state }" : ""} } } }
+      } }
     }
   }`, { owner: REPO.owner, name: REPO.name });
   let data;
   try { data = await query(true); } catch { data = await query(false); }
-  return new Map(data.repository.pullRequests.nodes.map((p) => [p.headRefName, { number: p.number, url: p.url, title: p.title, ci: p.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null }]));
+  return data.repository.pullRequests.nodes;
+}
+
+// Where an open PR stands, for the Pull requests tab: ready to merge, checks
+// running or red, a conflict, or a draft. Without checks access, green is assumed.
+function prState(p) {
+  if (p.isDraft) return "draft";
+  if (p.mergeable === "CONFLICTING") return "conflict";
+  const checks = p.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null;
+  if (checks === "FAILURE" || checks === "ERROR") return "red";
+  if (checks === "PENDING" || checks === "EXPECTED" || p.mergeable === "UNKNOWN") return "running";
+  return "ready";
 }
 
 // What the loop wrote on an issue, read from its last comments once and kept
@@ -241,8 +256,9 @@ async function fetchIssues(REPO) {
 
 export async function render() {
 const REPO = await resolveRepo();
-const [issues, openPrs, suiteFiles] = await Promise.all([fetchIssues(REPO), fetchOpenPrs(REPO), fetchSuites(REPO).catch(() => ({ present: false, suites: [], branch: "main" }))]);
+const [issues, prList, suiteFiles] = await Promise.all([fetchIssues(REPO), fetchOpenPrs(REPO), fetchSuites(REPO).catch(() => ({ present: false, suites: [], branch: "main" }))]);
 const byNumber = new Map(issues.map((i) => [i.number, i]));
+const openPrs = new Map(prList.map((p) => [p.headRefName, { number: p.number, url: p.url, title: p.title, ci: p.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null }]));
 const has = (i, label) => i.labels.includes(label);
 const isPlanning = (i) => i.labels.some((l) => l.startsWith("wayfinder:")) || has(i, "spec");
 // A split issue is only a summary: its children are the tickets.
@@ -460,6 +476,8 @@ const tickets = issues.filter(isTicket).map((i) => {
     epic: epic?.number ?? null,
     what: ["bug", "enhancement", "needs-scoping", "needs-info", "wontfix"].find((w) => has(i, w)) ?? null,
     area: i.labels.find((l) => l.startsWith("area:"))?.slice(5) ?? null,
+    // A ticket outside an epic may carry its own version:* label; inside an epic it follows the epic's.
+    version: i.labels.find((l) => l.startsWith("version:"))?.slice(8) ?? null,
     blockedBy: i.blockedBy,
     openBlockers: openBlockers(i).map((b) => b.number),
     closedAt: i.closedAt,
@@ -681,7 +699,7 @@ for (const s of suites ?? []) {
 // something to fix before the roadmap reads right: an action item each.
 const verParts = (v) => String(v).replace(/^v/i, "").split(".").map(Number);
 const verCmp = (a, b) => { const x = verParts(a), y = verParts(b); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] ?? 0) - (y[i] ?? 0); if (d) return d; } return 0; };
-const versions = [...new Set(epicData.map((e) => e.version).filter(Boolean))].sort(verCmp);
+const versions = [...new Set([...epicData, ...tickets.filter((t) => !t.epic)].map((x) => x.version).filter(Boolean))].sort(verCmp);
 const epicDataByNum = new Map(epicData.map((e) => [e.number, e]));
 for (const e of epicData) {
   if (e.status === "done" || e.status === "backlog") continue;
@@ -798,6 +816,23 @@ const data = {
   hitl,
   backlog,
   specs,
+  // The loop's mode from its .env, so the Pull requests tab knows it even while the loop is off.
+  loopMode: (() => { try { return loopFileRead(join(dirname(execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim()), ".sandcastle/.env"), "utf8").match(/^AGENTS_MODE=(\w+)/m)?.[1] ?? "normal"; } catch { return null; } })(),
+  prs: prList.map((p) => ({
+    number: p.number,
+    url: p.url,
+    title: p.title,
+    base: p.baseRefName,
+    state: prState(p),
+    createdAt: p.createdAt,
+    checkedAt: p.commits?.nodes?.[0]?.commit?.committedDate ?? null,
+    closes: p.closingIssuesReferences.nodes.map((n) => n.number),
+    // A loop-opened PR whose ticket waits in review: supersonic merges it once green (the loop's mergeTicketPrs).
+    loopMerges: /generated by AI in the agent loop/.test(p.body ?? "") && p.closingIssuesReferences.nodes.some((n) => {
+      const i = byNumber.get(n.number);
+      return i?.open && has(i, "ready-for-review") && !has(i, "backlog") && !has(i, "manual") && !has(i, "epic");
+    }),
+  })),
   suites,
   titles: Object.fromEntries(issues.map((i) => [i.number, i.title])),
   urls: Object.fromEntries(issues.map((i) => [i.number, i.url])),
@@ -1108,6 +1143,7 @@ label.check { display: inline-flex; gap: 6px; align-items: center; font-size: 14
     <button role="tab" data-tab="roadmap" aria-selected="true">Roadmap</button>
     <button role="tab" data-tab="actions" aria-selected="false">Action items</button>
     <button role="tab" data-tab="specs" aria-selected="false">Specs to validate<span id="spec-count"></span></button>
+    <button role="tab" data-tab="prs" aria-selected="false">Pull requests<span id="prs-count"></span></button>
     <button role="tab" data-tab="epic" aria-selected="false">Epic board</button>
     <button role="tab" data-tab="backlog" aria-selected="false">Backlog<span id="backlog-count"></span></button>
     ${data.suites ? '<button role="tab" data-tab="suites" aria-selected="false">Test suites<span id="suites-count"></span></button>' : ""}
@@ -1130,6 +1166,11 @@ label.check { display: inline-flex; gap: 6px; align-items: center; font-size: 14
   <section id="specs" hidden>
     <p class="meta" style="margin-top:20px">An autopilot epic's plan stops here until you validate it. Approve a spec by adding the <code>spec-approved</code> label (the loop then cuts its tickets), or comment on the spec what to change (the loop revises it and asks again).</p>
     <div id="specs-body"></div>
+  </section>
+
+  <section id="prs" hidden>
+    <p class="meta" style="margin-top:20px">Every open pull request. <b>Ready to merge</b> means checks are green and nothing conflicts. In supersonic mode the loop merges a ticket's PR by itself once it's up to date with <code>main</code> and green; anything else here is yours to merge.</p>
+    <div id="prs-body"></div>
   </section>
 
   <section id="roadmap">
@@ -1188,7 +1229,7 @@ $('when').textContent = new Date(DATA.generatedAt).toLocaleString();
 const tabs = [...document.querySelectorAll('nav.tabs button')];
 function showTab(name) {
   tabs.forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === name)));
-  ['actions', 'specs', 'roadmap', 'epic', 'backlog', 'suites'].forEach((id) => { $(id).hidden = id !== name; });
+  ['actions', 'specs', 'prs', 'roadmap', 'epic', 'backlog', 'suites'].forEach((id) => { $(id).hidden = id !== name; });
   try { localStorage.setItem('tracker-tab', name); } catch {}
   document.body.classList.toggle('wide', name === 'roadmap');
   renderDiagrams();
@@ -1299,6 +1340,28 @@ function renderSpecs() {
   }));
 }
 renderSpecs();
+
+// ---- Pull requests
+function renderPrs() {
+  const PR_STATE = { ready: ['Ready to merge', 'merge'], running: ['Checks running', 'brief'], red: ['Checks failed', 'task'], conflict: ['Conflicts with its base', 'step'], draft: ['Draft', 'backlog'] };
+  const ready = DATA.prs.filter((p) => p.state === 'ready');
+  $('prs-count').innerHTML = ready.length ? '<span class="badge">' + ready.length + '</span>' : '';
+  const supersonic = (DATA.loop?.status?.mode ?? DATA.loopMode) === 'supersonic';
+  const days = (iso) => Math.floor((Date.now() - Date.parse(iso)) / 86400000);
+  const row = (p) => {
+    const self = supersonic && p.loopMerges && (p.state === 'ready' || p.state === 'running');
+    const old = p.checkedAt && days(p.checkedAt) >= 3 ? ' · <b>last commit ' + days(p.checkedAt) + ' days ago</b>: re-run CI before merging' : '';
+    return '<tr><td><a href="' + p.url + '" target="_blank">#' + p.number + '</a> ' + esc(p.title) + '</td>' +
+      '<td><span class="pill ' + PR_STATE[p.state][1] + '">' + PR_STATE[p.state][0] + '</span>' + (self ? ' <span class="pill area">loop merges it</span>' : '') + '</td>' +
+      '<td>' + (p.closes.length ? p.closes.map(ref).join(', ') : '<span class="meta">—</span>') + '</td>' +
+      '<td class="meta">' + esc(p.base) + ' · opened ' + new Date(p.createdAt).toLocaleDateString() + old + '</td></tr>';
+  };
+  const order = ['ready', 'red', 'conflict', 'running', 'draft'];
+  const list = [...DATA.prs].sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state) || a.number - b.number);
+  $('prs-body').innerHTML = list.length ? '<div class="table-scroll"><table><tr><th>Pull request</th><th>State</th><th>Closes</th><th>Branch</th></tr>' + list.map(row).join('') + '</table></div>'
+    : '<div class="empty">No pull request is open.</div>';
+}
+renderPrs();
 
 // ---- Backlog
 function renderBacklog() {
@@ -1491,7 +1554,8 @@ const GROUPS = [
 const groupOf = (t) => t.status === 'backlog' ? 'backlog' : (GROUPS.find(([, , , m]) => m(t)) ?? GROUPS.at(-1))[0];
 const stripOpen = new Set();
 function outsideStrip(hideDone) {
-  const ts = outsideTickets();
+  // In a version's view, a ticket labelled with another version stays out; one with no version label shows in every view.
+  const ts = outsideTickets().filter((t) => !DATA.versions.includes(view) || !t.version || t.version === view);
   const groups = view === 'backlog' ? [['backlog', 'Parked tickets', 'Parked for later, of any kind: no agent touches them.']] : GROUPS;
   return groups.map(([key, name, what]) => {
     const g = ts.filter((t) => groupOf(t) === key);
@@ -1907,7 +1971,7 @@ setInterval(() => { if (Date.now() - loadedAt > 180_000 && Date.now() - lastInpu
 try { const y = sessionStorage.getItem('tracker-scroll'); if (y) { sessionStorage.removeItem('tracker-scroll'); requestAnimationFrame(() => scrollTo(0, Number(y))); } } catch {}
 
 let startTab = 'roadmap';
-try { const t = localStorage.getItem('tracker-tab'); if (['actions', 'specs', 'roadmap', 'epic', 'backlog'].includes(t) || (t === 'suites' && DATA.suites)) startTab = t; } catch {}
+try { const t = localStorage.getItem('tracker-tab'); if (['actions', 'specs', 'prs', 'roadmap', 'epic', 'backlog'].includes(t) || (t === 'suites' && DATA.suites)) startTab = t; } catch {}
 showTab(startTab);
 </script>
 </body>
