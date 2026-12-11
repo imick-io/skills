@@ -176,6 +176,7 @@ import { isolatedDocker, sweepContainers } from "./isolated-docker.mts";
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
+import { resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 
@@ -552,10 +553,24 @@ const sandboxEnv = {
 // the host's own checkout (no branch) and a job that merges branches keep the
 // bind mount: isolated sandboxes need a branch, and their patches can't carry
 // a merge commit.
+//
+// The bind mount puts the host's .git in the sandbox, with every worktree's
+// entry under .git/worktrees, but not the worktrees themselves: to git in
+// there they are all gone, and one `git worktree prune` by an agent drops
+// every entry, the epic worktrees' and those of the tickets building beside
+// it. So the worktrees are mounted too, at their host path and read-only:
+// git finds each one where its entry says it is, and prunes nothing.
+const bindMounts = () => {
+  mkdirSync(WORKTREES, { recursive: true });
+  return [
+    { hostPath: CACHE, sandboxPath: SANDBOX_CACHE },
+    { hostPath: resolve(WORKTREES), sandboxPath: resolve(WORKTREES), readonly: true },
+  ];
+};
 const container = (branch?: string, opts: { merges?: boolean } = {}) =>
   branch && SANDBOX === "isolated" && !opts.merges
     ? isolatedDocker({ cachePath: SANDBOX_CACHE, env: sandboxEnv })
-    : docker({ mounts: [{ hostPath: CACHE, sandboxPath: SANDBOX_CACHE }], env: sandboxEnv });
+    : docker({ mounts: bindMounts(), env: sandboxEnv });
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -592,6 +607,15 @@ const freeBranch = (branch: string) => {
     if (path && block.split("\n").includes(`branch refs/heads/${branch}`)) tryGit(undefined, "worktree", "remove", "--force", path);
   }
   tryGit(undefined, "worktree", "prune");
+  // A sandbox worktree whose entry under .git/worktrees is gone is a folder
+  // git no longer lists, so nothing above removes it, and the next sandbox on
+  // the branch fails inside it ("not a git repository"). Its commits are on
+  // the branch: remove the folder. An epic's worktree is revived instead (see
+  // reviveWorktree).
+  const orphan = `${WORKTREES}/${branch.replaceAll("/", "-")}`;
+  if (!branch.startsWith("epic/") && existsSync(`${orphan}/.git`) && !tryGit(orphan, "rev-parse", "--git-dir")) {
+    rmSync(orphan, { recursive: true, force: true });
+  }
 };
 // Every line also goes to .sandcastle/logs/loop.log: the terminal the loop
 // runs in is gone when you ask why it slept last night.
@@ -1171,6 +1195,40 @@ function freeMainCheckout(branch: string, remote: boolean) {
   log(`this checkout was on ${branch}, which the loop's worktree needs: detached it at the same commit (\`git switch main\` to go back to main)`);
 }
 
+// The files a merge in `path` left unmerged; empty when it left none, or when
+// git can't say (the worktree is broken).
+const unmergedFiles = (path: string) => {
+  try {
+    return git(path, "diff", "--name-only", "--diff-filter=U");
+  } catch {
+    return "";
+  }
+};
+
+// A worktree whose entry under .git/worktrees is gone: a `git worktree prune`
+// run where the worktree's path doesn't exist (inside a sandbox that mounts
+// the host's .git, before the worktrees were mounted with it) drops the entry
+// of every worktree. The worktree is whole on disk and its branch is in the
+// repo, only git no longer knows the folder, and every command in it fails
+// with "not a git repository". Writing the entry back is all it takes; the
+// index is rebuilt from the branch, the files aren't touched.
+function reviveWorktree(path: string, branch: string) {
+  if (tryGit(path, "rev-parse", "--git-dir")) return;
+  let entry: string | undefined;
+  try {
+    entry = readFileSync(`${path}/.git`, "utf8").match(/^gitdir: (.+)$/m)?.[1];
+  } catch { /* no .git file: not a worktree's folder */ }
+  if (!entry || existsSync(entry) || !tryGit(undefined, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`)) return;
+  mkdirSync(entry, { recursive: true });
+  writeFileSync(`${entry}/HEAD`, `ref: refs/heads/${branch}\n`);
+  writeFileSync(`${entry}/commondir`, "../..\n");
+  writeFileSync(`${entry}/gitdir`, `${resolve(path)}/.git\n`);
+  git(path, "reset", "--quiet");
+  const changed = git(path, "status", "--porcelain");
+  log(`${path}: git had lost this worktree (its entry under .git/worktrees was gone); registered it again on ${branch}`
+    + (changed ? `. Its files differ from ${branch} (${changed.split("\n").length} paths): look at \`git -C ${path} status\` before the loop merges there` : ""));
+}
+
 // The epic's worktree, created or brought up to its remote branch. When both
 // moved (the loop landed tickets it hasn't pushed yet, and someone pushed to
 // the epic branch meanwhile), it merges the remote in and pushes, keeping
@@ -1179,15 +1237,22 @@ function epicWorktree(epic: Epic): string {
   const path = `${WORKTREES}/${epic.branch.replaceAll("/", "-")}`;
   git(undefined, "fetch", "--quiet", "origin");
   const remote = tryGit(undefined, "rev-parse", "--verify", "--quiet", `origin/${epic.branch}`);
+  if (existsSync(path)) reviveWorktree(path, epic.branch);
   if (!existsSync(path)) {
     mkdirSync(WORKTREES, { recursive: true });
     freeMainCheckout(epic.branch, remote);
     if (remote) git(undefined, "worktree", "add", "-B", epic.branch, path, `origin/${epic.branch}`);
     else git(undefined, "worktree", "add", "-b", epic.branch, path, `origin/${epic.base}`);
   } else if (remote && !tryGit(path, "merge", "--ff-only", "--quiet", `origin/${epic.branch}`)) {
-    if (!tryGit(path, "merge", "--no-edit", "--quiet", `origin/${epic.branch}`)) {
+    try {
+      git(path, "merge", "--no-edit", "--quiet", `origin/${epic.branch}`);
+    } catch (error) {
+      // Only unmerged files are a conflict. Anything else (the worktree
+      // broken, uncommitted changes in the way) is said as what git said.
+      const conflicted = unmergedFiles(path);
       tryGit(path, "merge", "--abort");
-      throw new Error(`${epic.branch} and origin/${epic.branch} both moved and conflict: merge origin/${epic.branch} into ${epic.branch} in ${path}, then push`);
+      if (conflicted) throw new Error(`${epic.branch} and origin/${epic.branch} both moved and conflict: merge origin/${epic.branch} into ${epic.branch} in ${path}, then push`);
+      throw new Error(`merging origin/${epic.branch} into ${epic.branch} in ${path} failed, and not on a conflict: ${String(error).replace(/\s+/g, " ").slice(0, 300)}`);
     }
     git(path, "push", "--quiet", "origin", epic.branch);
     log(`${epic.branch}: merged in what was pushed to it outside the loop`);
@@ -1976,10 +2041,17 @@ async function land(t: Ticket, epicPath?: string): Promise<boolean> {
       // landed meanwhile: an agent merges the epic into the ticket's branch
       // and resolves it. Rebuilding from scratch is the fallback, not the
       // first move: it repeats hours of build and review.
-      if (await mergeEpicIntoTicket(t, epicPath) && tryGit(epicPath, "merge", ...message, "--quiet", t.branch)) {
+      const resolved = await mergeEpicIntoTicket(t, epicPath);
+      if (resolved && tryGit(epicPath, "merge", ...message, "--quiet", t.branch)) {
         log(`#${t.number}: conflicts with ${t.epic.branch} resolved by an agent`);
       } else {
+        // Only a conflict sends the ticket back to be rebuilt. A merge that
+        // fails some other way after the agent resolved it (the epic's
+        // worktree broken, say) keeps the branch, built and reviewed, for the
+        // next try.
+        const conflicted = unmergedFiles(epicPath);
         tryGit(epicPath, "merge", "--abort");
+        if (resolved && !conflicted) throw new Error(`merging ${t.branch} into ${t.epic.branch} failed after an agent resolved its conflicts, and not on a conflict; ${t.branch} is kept`);
         comment(t.number, `The work on \`${t.branch}\` conflicts with \`${t.epic.branch}\` and an agent couldn't resolve it; the loop will rebuild it on top of the latest epic branch.`);
         // The sandbox's worktree still holds the branch, and git won't delete a
         // branch checked out in a worktree: free it first, or the stale branch
