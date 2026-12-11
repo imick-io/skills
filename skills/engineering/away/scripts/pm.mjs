@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The PM that minds the agent loop while you're away, for /away and /back.
-// Run from the repo root, inside tmux, through /away:
+// Run from the repo root through /away, in a tmux session or, without tmux, in the background:
 //   caffeinate -is node --env-file-if-exists=.sandcastle/.env <skill>/scripts/pm.mjs [--until=<ISO>] [--move-loop]
 // Also: --once (one check, then exit), --dry-run (read and print, act on nothing, call no model),
 // --report (write the "while you were away" report for the last run, then exit).
@@ -16,13 +16,14 @@
 // a day, and PM_ATTEMPTS_PER_ITEM tries per item before it asks you and parks it.
 //
 // The PM never writes code: the loop's sandboxes do that. It works through
-// issues, labels, comments and PRs, and restarts the loop in its tmux session.
+// issues, labels, comments and PRs, and restarts the loop: in its tmux session,
+// or as a background process of its own on a machine without tmux.
 // Its decisions on an issue start with `> 🧭 *PM decision*`, which the loop
 // reads as an answer (it isn't the AI disclaimer); its questions and notes
 // carry the disclaimer, so the loop keeps waiting for you.
 
-import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -123,10 +124,41 @@ function loopStatus() {
 }
 
 const tmux = (...args) => spawnSync("tmux", args, { encoding: "utf8" });
+// tmux is optional. With it the loop runs in a session you can attach to;
+// without it, as a background process of its own (see startLoopDetached).
+const HAS_TMUX = tmux("-V").status === 0;
+const LOOP_CONSOLE = join(LOG_DIR, "loop-console.log");
+// Without tmux: the loop in a process group of its own, so it outlives the PM
+// as it would in its session, its terminal output appended to
+// .sandcastle/logs/loop-console.log. The loop reads .sandcastle/.env itself:
+// the values the PM was started with are taken out of its environment, or an
+// edit to that file would never reach a restarted loop.
+function startLoopDetached(why) {
+  const childEnv = { ...env };
+  try {
+    for (const line of readFileSync(join(ROOT, ".sandcastle/.env"), "utf8").split("\n")) {
+      const key = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/)?.[1];
+      if (key) delete childEnv[key];
+    }
+  } catch { /* no .env */ }
+  mkdirSync(LOG_DIR, { recursive: true });
+  const out = openSync(LOOP_CONSOLE, "a");
+  try {
+    const child = spawn(LOOP_CMD, { cwd: ROOT, env: childEnv, shell: true, detached: true, stdio: ["ignore", out, out] });
+    child.on("error", (error) => log(`the loop didn't start: ${String(error).slice(0, 200)}`));
+    child.unref();
+  } finally {
+    closeSync(out);
+  }
+  state.restarts.push({ at: new Date().toISOString(), why });
+  log(`started the loop in the background (${LOOP_CMD}), its output in .sandcastle/logs/loop-console.log: ${why}`);
+  return true;
+}
 // Starts the loop in its tmux session: the session is made when missing, and
 // the command is typed only at an idle shell, never into a running program.
 function startLoop(why) {
-  if (DRY) { log(`[dry run] would start the loop: ${why}`); return true; }
+  if (DRY) { log(`[dry run] would start the loop${HAS_TMUX ? "" : " in the background (no tmux here)"}: ${why}`); return true; }
+  if (!HAS_TMUX) return startLoopDetached(why);
   if (tmux("has-session", "-t", LOOP_SESSION).status !== 0) tmux("new-session", "-d", "-s", LOOP_SESSION, "-c", ROOT);
   const current = tmux("display-message", "-p", "-t", LOOP_SESSION, "#{pane_current_command}").stdout.trim();
   if (!/^-?(zsh|bash|sh|fish|dash)$/.test(current)) {
@@ -481,7 +513,7 @@ async function main() {
   }
   const until = opt("until");
   if (until !== undefined) state.until = until ? new Date(until).toISOString() : null;
-  if (flag("move-loop") && loopStatus().alive) restartLoop("moving it into its tmux session");
+  if (flag("move-loop") && loopStatus().alive) restartLoop(HAS_TMUX ? "moving it into its tmux session" : "moving it to the background, where the PM can restart it");
   save();
   log(`PM on duty${state.until ? ` until ${when(state.until)}` : ""}: checks every ${CHECK_MINUTES} min, wakes at most every ${WAKE_MIN_MINUTES} min and ${WAKES_PER_DAY} a day${DRY ? " (dry run)" : ""}`);
   let stopping = false;
