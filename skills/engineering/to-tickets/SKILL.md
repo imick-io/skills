@@ -30,16 +30,24 @@ Break the work into **tracer bullet** tickets.
 
 - Each slice cuts a narrow but COMPLETE path through every layer (schema, API, UI, tests): vertical, NOT a horizontal slice of one layer
 - A completed slice is demoable or verifiable on its own
-- Each slice is sized to fit in a single fresh context window
+- Each slice is as large as it can be and still fit in a single fresh context window: that is the ceiling, not the target
 - Any prefactoring should be done first
 
 </vertical-slice-rules>
 
 Give each ticket its **blocking edges**: the other tickets that must complete before it can start. A ticket with no blockers can start immediately.
 
-**Prefer wide over deep.** Agents build tickets with no open blockers side by side, so a batch's speed is set by its longest chain, not its size. Give each ticket as few blocking edges as it truly needs. Measure the batch's **shape**: how many tickets, how many can run at once (the widest frontier), and the longest chain of blocking edges.
+**Prefer few over many.** Every ticket pays a fixed price whatever its size: a sandbox to start, the code to read again from nothing, a review, a merge. And two tickets that edit the same files can't build side by side, so a split along a file is a chain however it's drawn. Cut the fewest tickets that still give the batch its width, and fold a slice into its neighbour when:
 
-**Contract first** is the usual way to turn a chain into a fan. When several tickets need a shape another one introduces (a schema, an API's types and routes, a component's props), cut a small first ticket that lands only that shape: the types, the migration, stubbed routes or components that return placeholder data. Every other ticket is blocked by that one alone and fills in its own part, so `A → B → C → D` becomes `A → {B, C, D}`. Keep the contract ticket thin; it is the one everything waits on.
+- it edits the same functions, components, forms or schema as that neighbour,
+- it is a small follow-on to it (copy, an empty state, a flag, one more field through the same layers),
+- it can't be demoed or verified without it.
+
+A slice that comes to a few dozen lines of change is a sign it was cut too fine, unless it is a contract ticket (below) or the whole job. Splitting stays right when the parts touch different code and can build at the same time, or when one ticket would outgrow a context window.
+
+**Then prefer wide over deep.** Agents build tickets with no open blockers side by side, so a batch's speed is set by its longest chain, not its size. Give each ticket as few blocking edges as it truly needs. Measure the batch's **shape**: how many tickets, how many can run at once (the widest frontier), and the longest chain of blocking edges.
+
+**Contract first** is the usual way to turn a chain into a fan. When three or more tickets need a shape another one introduces (a schema, an API's types and routes, a component's props), cut a small first ticket that lands only that shape: the types, the migration, stubbed routes or components that return placeholder data. Every other ticket is blocked by that one alone and fills in its own part, so `A → B → C → D` becomes `A → {B, C, D}`. Keep the contract ticket thin; it is the one everything waits on.
 
 **Blocked by another epic.** When the parent epic is blocked by other epics, give each ticket that needs one of them a blocking edge to that epic's issue (or to the specific ticket it needs), and none to the tickets that don't. A loop running with `AGENTS_EPIC_GATE=ticket` then starts the free ones early instead of holding the whole epic back.
 
@@ -62,7 +70,7 @@ A Run ticket doesn't count in the batch's shape; say it beside it with its time 
 
 ### 4. Quiz the user
 
-Present the proposed breakdown as a numbered list, headed by its shape ("7 tickets, at most 4 at once, longest chain 3"). When the longest chain covers more than half the tickets, propose a wider split alongside it before asking. For each ticket, show:
+Present the proposed breakdown as a numbered list, headed by its shape ("7 tickets, at most 4 at once, longest chain 3"). When the longest chain covers more than half the tickets, propose a wider split alongside it before asking. When two tickets would edit the same files, or one is a small follow-on to another, say which you would merge and why you didn't. For each ticket, show:
 
 - **Title**: short descriptive name
 - **Blocked by**: which other tickets (if any) must complete first
