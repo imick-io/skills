@@ -89,6 +89,31 @@ async function rest(path) {
   return JSON.parse(await gh(["api", path]));
 }
 
+// A version's title and description: the description of its `version:<v>`
+// label on GitHub, written "Title: description" (GitHub keeps 100 characters).
+// With no ": " the whole text is the title; text that only names the version
+// again ("Ships in v1.5") says nothing and is left out.
+function versionText(v, description) {
+  const text = (description ?? "").trim();
+  if (!text) return null;
+  const cut = text.indexOf(": ");
+  if (cut < 0) return text.toLowerCase().endsWith(v.toLowerCase()) ? null : { title: text, description: "" };
+  return { title: text.slice(0, cut).trim(), description: text.slice(cut + 2).trim() };
+}
+async function fetchVersionInfo(REPO) {
+  const info = {};
+  for (let page = 1; page <= 20; page++) {
+    const labels = await rest(`repos/${REPO.owner}/${REPO.name}/labels?per_page=100&page=${page}`);
+    for (const l of labels) {
+      if (!l.name.startsWith("version:")) continue;
+      const v = l.name.slice(8), text = versionText(v, l.description);
+      if (text) info[v] = text;
+    }
+    if (labels.length < 100) break;
+  }
+  return info;
+}
+
 // The slow suites: test-suites/*.md on the default branch, each a frontmatter
 // (name, command, covers, takes, runs-via) over a paragraph. `present` is
 // false when the repo has no such folder, and the tab is left out.
@@ -256,7 +281,7 @@ async function fetchIssues(REPO) {
 
 export async function render() {
 const REPO = await resolveRepo();
-const [issues, prList, suiteFiles] = await Promise.all([fetchIssues(REPO), fetchOpenPrs(REPO), fetchSuites(REPO).catch(() => ({ present: false, suites: [], branch: "main" }))]);
+const [issues, prList, suiteFiles, versionInfo] = await Promise.all([fetchIssues(REPO), fetchOpenPrs(REPO), fetchSuites(REPO).catch(() => ({ present: false, suites: [], branch: "main" })), fetchVersionInfo(REPO).catch(() => ({}))]);
 const byNumber = new Map(issues.map((i) => [i.number, i]));
 const openPrs = new Map(prList.map((p) => [p.headRefName, { number: p.number, url: p.url, title: p.title, ci: p.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null }]));
 const has = (i, label) => i.labels.includes(label);
@@ -811,6 +836,7 @@ const data = {
   repo: `${REPO.owner}/${REPO.name}`,
   branch: suiteFiles.branch,
   versions,
+  versionInfo,
   epics: epicData,
   tickets,
   hitl,
@@ -993,11 +1019,11 @@ details.done-fold .chips { margin-top: 6px; }
 .you-bar .row .needs { color: var(--muted); flex: 1 1 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .you-bar .row .holds { font-size: 12px; color: var(--triage); font-weight: 600; white-space: nowrap; }
 .you-bar details > summary { cursor: pointer; color: var(--link); margin-top: 6px; }
-details.strip .dec { display: grid; grid-template-columns: auto 1fr auto; gap: 2px 10px; align-items: baseline; padding: 5px 0; border-top: 1px solid var(--border); font-size: 13.5px; }
-details.strip .dec.new .what { font-weight: 600; }
-details.strip .dec .pct { font-variant-numeric: tabular-nums; color: var(--queued); font-weight: 700; }
-details.strip .dec .on, details.strip .dec .when { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
-details.strip .dec .on { grid-column: 2; }
+.dec { display: grid; grid-template-columns: auto 1fr auto; gap: 2px 10px; align-items: baseline; padding: 5px 0; border-top: 1px solid var(--border); font-size: 13.5px; }
+.dec.new .what { font-weight: 600; }
+.dec .pct { font-variant-numeric: tabular-nums; color: var(--queued); font-weight: 700; }
+.dec .on, .dec .when { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+.dec .on { grid-column: 2; }
 details.fold-key > summary { cursor: pointer; color: var(--muted); font-size: 13px; margin-bottom: 8px; }
 .rm-done-line { font-size: 13.5px; color: var(--muted); margin: 0 0 10px; }
 .rm-done-line > summary { cursor: pointer; }
@@ -1040,6 +1066,23 @@ details.fold-key > summary { cursor: pointer; color: var(--muted); font-size: 13
 .ep.stub.later { border-color: var(--triage); }
 .ep.stub.later .ep-meta { color: var(--triage); font-weight: 600; }
 .ep .warn { color: var(--triage); font-weight: 700; }
+.decided-list { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 4px 14px; }
+.decided-list .dec:first-child { border-top: 0; }
+.rm-bar { position: sticky; top: 0; z-index: 20; background: var(--bg); padding: 8px 0; margin: 0 0 8px; border-bottom: 1px solid var(--border); }
+.vpick { position: relative; }
+.vpick > button { font: inherit; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; display: inline-flex; gap: 8px; align-items: baseline; max-width: min(520px, 80vw); }
+.vpick > button .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vpick > button::after { content: "▾"; color: var(--muted); }
+.vmenu { position: absolute; left: 0; top: calc(100% + 4px); z-index: 30; width: min(440px, 90vw); max-height: 70vh; overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, .18); padding: 4px; }
+.vmenu[hidden] { display: none; }
+.vmenu button { display: block; width: 100%; text-align: left; font: inherit; padding: 8px 10px; border: 0; border-radius: 7px; background: none; color: var(--text); cursor: pointer; }
+.vmenu button:hover, .vmenu button:focus-visible, .vmenu button[aria-selected="true"] { background: var(--surface-2); outline: none; }
+.vmenu .v { font-weight: 700; }
+.vmenu .t { font-weight: 600; margin-left: 8px; }
+.vmenu .d { display: block; color: var(--muted); font-size: 13px; margin-top: 2px; }
+.rm-vhead { margin: 0 0 12px; }
+.rm-vhead .t { font-size: 18px; font-weight: 650; }
+.rm-vhead .d { color: var(--muted); font-size: 14px; }
 .rm-banner { background: var(--triage-soft); border: 1px solid var(--triage); border-radius: 10px; padding: 10px 14px; margin-bottom: 12px; font-size: 14px; }
 .loop-panel { background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--working); border-radius: 10px; padding: 10px 14px; margin-bottom: 12px; font-size: 14px; }
 .loop-panel.idle { border-left-color: var(--blocked); }
@@ -1143,6 +1186,7 @@ label.check { display: inline-flex; gap: 6px; align-items: center; font-size: 14
   <nav class="tabs" role="tablist">
     <button role="tab" data-tab="roadmap" aria-selected="true">Roadmap</button>
     <button role="tab" data-tab="actions" aria-selected="false">Action items</button>
+    <button role="tab" data-tab="decided" aria-selected="false">Decided for you<span id="decided-count"></span></button>
     <button role="tab" data-tab="specs" aria-selected="false">Specs to validate<span id="spec-count"></span></button>
     <button role="tab" data-tab="prs" aria-selected="false">Pull requests<span id="prs-count"></span></button>
     <button role="tab" data-tab="epic" aria-selected="false">Epic board</button>
@@ -1174,23 +1218,32 @@ label.check { display: inline-flex; gap: 6px; align-items: center; font-size: 14
     <div id="prs-body"></div>
   </section>
 
+  <section id="decided" hidden>
+    <p class="meta" style="margin-top:20px">The calls the loop made instead of asking, in the last ${DECIDED_DAYS} days, newest first; the ones since you last opened this tab are in bold. Comment on the issue to overrule one.</p>
+    <div id="decided-body"></div>
+  </section>
+
   <section id="roadmap">
     <h2>Roadmap</h2>
-    <div class="filters">
-      <label for="rm-version">Version</label> <select id="rm-version"></select>
+    <div class="filters rm-bar">
+      <span id="rm-version-label">Version</span>
+      <div class="vpick" id="rm-vpick">
+        <button type="button" id="rm-version" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="rm-version-label rm-version"></button>
+        <div class="vmenu" id="rm-vmenu" role="listbox" aria-labelledby="rm-version-label" hidden></div>
+      </div>
       <label class="check"><input type="checkbox" id="rm-tickets" checked> Show tickets inside planned epics</label>
       <label class="check"><input type="checkbox" id="rm-hide-done"> Hide done tickets</label>
       <label class="check"><input type="checkbox" id="rm-done-epics"> Show done epics</label>
     </div>
+    <div id="rm-vhead"></div>
     <details class="fold-key" id="rm-key"><summary>Key: what the colours and tags mean</summary><div class="legend" id="roadmap-legend" style="margin-bottom:12px"></div></details>
     <div id="rm-you"></div>
     <div id="rm-loop"></div>
     <div id="rm-banner"></div>
-    <div id="rm-decided"></div>
     <div id="rm-outside"></div>
     <div id="rm-done"></div>
     <div class="rm-scroll"><div class="rm" id="rm"></div></div>
-    <h2>Progress</h2>
+    <h2>Progress <span class="meta" id="progress-meta"></span></h2>
     <div class="table-scroll"><table id="epic-table"></table></div>
   </section>
 
@@ -1230,7 +1283,8 @@ $('when').textContent = new Date(DATA.generatedAt).toLocaleString();
 const tabs = [...document.querySelectorAll('nav.tabs button')];
 function showTab(name) {
   tabs.forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === name)));
-  ['actions', 'specs', 'prs', 'roadmap', 'epic', 'backlog', 'suites'].forEach((id) => { $(id).hidden = id !== name; });
+  ['actions', 'decided', 'specs', 'prs', 'roadmap', 'epic', 'backlog', 'suites'].forEach((id) => { $(id).hidden = id !== name; });
+  if (name === 'decided') decidedSeen();
   try { localStorage.setItem('tracker-tab', name); } catch {}
   document.body.classList.toggle('wide', name === 'roadmap');
   renderDiagrams();
@@ -1425,11 +1479,11 @@ const manualPill = (e) => e.manual ? ' <span class="pill manual" title="Planned 
 const areaPill = (e) => e.area ? ' <span class="pill area" title="Area ' + esc(e.area) + ': npm run agents -- --area=' + esc(e.area.split(':')[0]) + ' runs a loop for this area only">' + esc(e.area) + '</span>' : '';
 // The epic's version (its version:* label); red-ish when it has none, since the roadmap can't place it.
 const versionPill = (e) => e.version ? ' <span class="pill area" title="Version ' + esc(e.version) + '">' + esc(e.version) + '</span>' : ' <span class="pill version" title="No version label: add version:v1 (or the right one) so the roadmap can place it">no version</span>';
-// Progress, every version at once, grouped: each version in order, then the epics still to label.
-{
-  const groups = DATA.versions.map((v) => [v, DATA.epics.filter((e) => e.version === v)]).concat(DATA.epics.some((e) => !e.version) ? [['No version', DATA.epics.filter((e) => !e.version)]] : []);
-  $('epic-table').innerHTML = '<tr><th>Epic</th><th>Status</th><th>Tickets</th><th>Waits on</th></tr>' + groups.map(([name, list]) =>
-    (groups.length > 1 ? '<tr><th colspan="4" class="group">' + esc(name) + ' <span class="meta">' + list.filter((e) => e.status === 'done').length + ' of ' + list.length + ' epics done</span></th></tr>' : '') +
+// Progress follows the picker: the epics of the version in view, done ones included.
+function renderProgress() {
+  const list = DATA.epics.filter((e) => inView(e, view));
+  $('progress-meta').textContent = list.length ? list.filter((e) => e.status === 'done').length + ' of ' + list.length + ' epics done' : '';
+  $('epic-table').innerHTML = '<tr><th>Epic</th><th>Status</th><th>Tickets</th><th>Waits on</th></tr>' + (list.length ? '' : '<tr><td colspan="4" class="meta">No epics here.</td></tr>') +
     list.map((e) => {
       const pct = e.total ? Math.round((e.done / e.total) * 100) : 0;
       const counts = e.total ? Object.entries(e.counts).filter(([s, n]) => n && s !== 'done' && s !== 'dropped').map(([s, n]) => n + ' ' + DATA.ticketStatus[s].toLowerCase()).join(' · ') : '';
@@ -1437,10 +1491,9 @@ const versionPill = (e) => e.version ? ' <span class="pill area" title="Version 
         '<td><span class="pill ' + epicColor(e) + '">' + esc(epicStatusText(e)) + '</span></td>' +
         '<td>' + (e.total ? e.done + ' / ' + e.total + ' done<div class="bar"><i style="width:' + pct + '%"></i></div><div class="meta">' + counts + '</div>' : '<span class="meta">not planned yet</span>') + '</td>' +
         '<td>' + (e.openBlockers.map((n) => ref(n) + (epicByNum[n] && e.version && epicByNum[n].version && verCmp(epicByNum[n].version, e.version) > 0 ? ' <span class="warn">' + esc(epicByNum[n].version) + '!</span>' : '')).join(', ') || '<span class="meta">nothing</span>') + '</td></tr>';
-    }).join('')).join('');
+    }).join('');
 }
 
-// ---- Diagrams (mermaid, drawn lazily when their tab is visible)
 const label = (s) => s.replace(/"/g, "'").replace(/[<>]/g, '').slice(0, 42) + (s.length > 42 ? '…' : '');
 function classDefs() {
   return ['you', 'review', 'step', 'working', 'queued', 'blocked', 'done', 'triage'].map((s) => s === 'you' || s === 'review'
@@ -1484,8 +1537,45 @@ function defaultView() {
 }
 let view = defaultView();
 try { const saved = localStorage.getItem('tracker-version'); if (saved && viewOptions().some(([k]) => k === saved)) view = saved; } catch {}
-$('rm-version').innerHTML = viewOptions().map(([k, name]) => '<option value="' + k + '"' + (k === view ? ' selected' : '') + '>' + esc(name) + '</option>').join('');
-$('rm-version').addEventListener('change', () => { view = $('rm-version').value; try { localStorage.setItem('tracker-version', view); } catch {} renderRoadmap(); });
+// The picker: each entry is a version with its title and description (from
+// its label on GitHub), then Backlog and No version.
+const VIEW_TEXT = { backlog: { title: '', description: 'Parked epics and tickets, whatever their version.' }, none: { title: '', description: 'Epics still to label with a version.' } };
+const viewInfo = (k) => VIEW_TEXT[k] ?? DATA.versionInfo[k] ?? { title: '', description: '' };
+function renderPicker() {
+  const opts = viewOptions(), cur = opts.find(([k]) => k === view), info = viewInfo(view);
+  $('rm-version').innerHTML = '<b>' + esc(cur ? cur[1] : view) + '</b>' + (info.title ? '<span class="t">' + esc(info.title) + '</span>' : '');
+  $('rm-vmenu').innerHTML = opts.map(([k, name]) => {
+    const i = viewInfo(k);
+    return '<button type="button" role="option" data-view="' + esc(k) + '" aria-selected="' + (k === view) + '"><span class="v">' + esc(name) + '</span>' +
+      (i.title ? '<span class="t">' + esc(i.title) + '</span>' : '') + (i.description ? '<span class="d">' + esc(i.description) + '</span>' : '') + '</button>';
+  }).join('');
+  $('rm-vhead').innerHTML = DATA.versions.includes(view) && (info.title || info.description)
+    ? '<div class="rm-vhead"><div class="t">' + esc(view) + (info.title ? ' · ' + esc(info.title) : '') + '</div>' + (info.description ? '<div class="d">' + esc(info.description) + '</div>' : '') + '</div>' : '';
+}
+function openPicker(open) {
+  $('rm-vmenu').hidden = !open;
+  $('rm-version').setAttribute('aria-expanded', String(open));
+  if (open) ($('rm-vmenu').querySelector('[aria-selected="true"]') ?? $('rm-vmenu').querySelector('button'))?.focus();
+}
+$('rm-version').addEventListener('click', () => openPicker($('rm-vmenu').hidden));
+$('rm-vmenu').addEventListener('click', (ev) => {
+  const b = ev.target.closest('button[data-view]');
+  if (!b) return;
+  view = b.dataset.view;
+  try { localStorage.setItem('tracker-version', view); } catch {}
+  openPicker(false);
+  $('rm-version').focus();
+  renderRoadmap();
+});
+$('rm-vpick').addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && !$('rm-vmenu').hidden) { openPicker(false); $('rm-version').focus(); return; }
+  if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return;
+  ev.preventDefault();
+  if ($('rm-vmenu').hidden) { openPicker(true); return; }
+  const items = [...$('rm-vmenu').querySelectorAll('button')], at = Math.max(0, items.indexOf(document.activeElement));
+  items[(at + (ev.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
+});
+document.addEventListener('click', (ev) => { if (!$('rm-vpick').contains(ev.target)) openPicker(false); });
 
 // Ticket chips, your tickets first, coloured by who acts next.
 // A Run ticket carries its cost and risk on its line: the suite's last
@@ -1651,19 +1741,26 @@ function youBar() {
 // The calls the loop made in your place, newest first: read them here rather
 // than issue by issue. The ones made since you last opened the list are bold.
 const SEEN_KEY = 'tracker-decided-seen:' + DATA.repo;
-let decidedOpen = false;
-function decidedStrip() {
+// The Decided for you tab. Opening it is reading it: the badge goes, and the
+// next build shows none of these as new.
+function renderDecided() {
   const ds = DATA.decisions;
-  if (!ds.length) return '';
   let seen = '';
   try { seen = localStorage.getItem(SEEN_KEY) ?? ''; } catch {}
   const fresh = ds.filter((d) => d.at > seen).length;
   const when = (iso) => new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-  return '<details class="strip" id="decided"' + (decidedOpen ? ' open' : '') + ' style="--c:var(--queued)"><summary><b>Decided for you</b><span class="meta">' + ds.length + ' in the last ' + DATA.decidedDays + ' days' +
-    (fresh ? ' · <b class="needs">' + fresh + ' new</b>' : '') + '</span><span class="meta what">Calls the loop made instead of asking. Comment on the issue to overrule one.</span></summary>' +
-    ds.map((d) => '<div class="dec' + (d.at > seen ? ' new' : '') + '"><span class="pct">' + (d.pct !== null ? d.pct + '%' : d.kind) + '</span><span class="what">' + md(d.text) + '</span><span class="when">' + when(d.at) + '</span>' +
-      '<span class="on">' + refTitle(d.number) + (d.epic && d.epic !== d.number ? ' · ' + esc(epicName(d.epic)) : '') + (d.kind === 'assumed' ? ' · assumed, below the threshold' : '') + '</span></div>').join('') + '</details>';
+  $('decided-count').innerHTML = fresh ? '<span class="badge">' + fresh + '</span>' : '';
+  $('decided-body').innerHTML = ds.length
+    ? '<p class="meta">' + ds.length + ' in the last ' + DATA.decidedDays + ' days' + (fresh ? ' · <b>' + fresh + ' new</b>' : '') + '</p><div class="decided-list">' +
+      ds.map((d) => '<div class="dec' + (d.at > seen ? ' new' : '') + '"><span class="pct">' + (d.pct !== null ? d.pct + '%' : d.kind) + '</span><span class="what">' + md(d.text) + '</span><span class="when">' + when(d.at) + '</span>' +
+        '<span class="on">' + refTitle(d.number) + (d.epic && d.epic !== d.number ? ' · ' + esc(epicName(d.epic)) : '') + (d.kind === 'assumed' ? ' · assumed, below the threshold' : '') + '</span></div>').join('') + '</div>'
+    : '<p class="meta">Nothing decided for you in the last ' + DATA.decidedDays + ' days.</p>';
 }
+function decidedSeen() {
+  if (DATA.decisions.length) try { localStorage.setItem(SEEN_KEY, DATA.decisions[0].at); } catch {}
+  $('decided-count').innerHTML = '';
+}
+renderDecided();
 function banner() {
   const lines = [];
   const unlabelled = DATA.epics.filter((e) => !e.version && !isParked(e) && e.status !== 'done');
@@ -1682,17 +1779,12 @@ function stubCard(b, later) {
 }
 function renderRoadmap() {
   const withTickets = $('rm-tickets').checked, hideDone = $('rm-hide-done').checked;
+  renderPicker();
+  renderProgress();
   $('rm-you').innerHTML = youBar();
   $('rm-loop').innerHTML = loopPanel();
   $('loop-blocked')?.addEventListener('toggle', (ev) => { blockedOpen = ev.target.open; drawRoadmapLines(); });
   $('rm-banner').innerHTML = banner();
-  $('rm-decided').innerHTML = decidedStrip();
-  $('decided')?.addEventListener('toggle', (ev) => {
-    decidedOpen = ev.target.open;
-    // Opening the list is reading it: the next build shows none of these as new.
-    if (decidedOpen && DATA.decisions.length) try { localStorage.setItem(SEEN_KEY, DATA.decisions[0].at); } catch {}
-    drawRoadmapLines();
-  });
   $('rm-outside').innerHTML = outsideStrip(hideDone);
   $('rm-outside').querySelectorAll('details.strip').forEach((d) => d.addEventListener('toggle', () => { if (d.open) stripOpen.add(d.dataset.key); else stripOpen.delete(d.dataset.key); drawRoadmapLines(); }));
   // Done epics leave the columns unless asked for: "Now" is then what is being
@@ -1980,7 +2072,7 @@ setInterval(() => { if (Date.now() - loadedAt > 180_000 && Date.now() - lastInpu
 try { const y = sessionStorage.getItem('tracker-scroll'); if (y) { sessionStorage.removeItem('tracker-scroll'); requestAnimationFrame(() => scrollTo(0, Number(y))); } } catch {}
 
 let startTab = 'roadmap';
-try { const t = localStorage.getItem('tracker-tab'); if (['actions', 'specs', 'prs', 'roadmap', 'epic', 'backlog'].includes(t) || (t === 'suites' && DATA.suites)) startTab = t; } catch {}
+try { const t = localStorage.getItem('tracker-tab'); if (['actions', 'decided', 'specs', 'prs', 'roadmap', 'epic', 'backlog'].includes(t) || (t === 'suites' && DATA.suites)) startTab = t; } catch {}
 showTab(startTab);
 </script>
 </body>

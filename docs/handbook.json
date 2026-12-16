@@ -5027,6 +5027,11 @@
               "Builds, fixes, reviews, suites, CI and triage."
             ],
             [
+              "AGENTS_RETRY_MODEL",
+              "unset",
+              "Builds a ticket again after its last try failed or changed nothing. Unset, the worker does."
+            ],
+            [
               "AGENTS_LABEL_BUILD, _BUG, _HUMAN, _REVIEW, _MANUAL, _BACKLOG, _NEEDS_INFO",
               "the standard names",
               "Renames a label the loop uses, when your tracker already has other names. Only the loop reads these: the tracker page keeps the standard names."
