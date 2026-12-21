@@ -1290,6 +1290,7 @@ function conflictTicket(epic: Epic) {
 // landed on the epic branch since, and block on the same gap again.
 function prepareBranch(t: Ticket, epicPath?: string) {
   if (tryGit(undefined, "rev-parse", "--verify", "--quiet", t.branch) && unlanded(t) > 0) return;
+  freeBranch(t.branch); // an earlier sandbox's worktree can still hold the branch, and `branch -f` then fails the whole pass
   git(undefined, "branch", "-f", t.branch, epicPath ? t.epic!.branch : "origin/main");
 }
 
@@ -1368,6 +1369,14 @@ const STRIKE_ALERT = 3;
 const STRIKE_MAX_MINUTES = 4 * 60;
 const strikes = new Map<string, { count: number; until: number; what: string; why: string }>();
 const benched = (key: string) => (strikes.get(key)?.until ?? 0) > Date.now();
+// Minutes until the earliest backed-off job's next try (at least 1), or
+// undefined with none waiting. A sleep never outlasts it: "next try in 5 min"
+// must not become a 45-minute sleep.
+function nextTryIn(): number | undefined {
+  const next = Math.min(...[...strikes.values()].map((s) => s.until).filter((u) => u > Date.now()));
+  return Number.isFinite(next) ? Math.max(1, Math.ceil((next - Date.now()) / 60_000)) : undefined;
+}
+const upToNextTry = (minutes: number) => Math.min(minutes, nextTryIn() ?? minutes);
 const cleared = (key: string) => strikes.delete(key);
 async function strike(key: string, what: string, why: string) {
   const count = (strikes.get(key)?.count ?? 0) + 1;
@@ -3792,6 +3801,8 @@ function changes(before: Snapshot, now: Snapshot): string[] {
 // Sleeps in one-minute steps so a stop request ends an idle wait promptly.
 // With `wakeable`, a job finishing (a free slot) ends it at once. With
 // `watch`, so does a change on GitHub, looked for every POLL_MINUTES.
+// .sandcastle/WAKE (the PM writes it) ends any wait but a usage limit's.
+const WAKE_FILE = STOP_FILE.replace(/STOP$/, "WAKE");
 async function idle(minutes: number, { wakeable = false, watch = false, state = "asleep" as LoopState } = {}) {
   writeStatus(state, minutes);
   const before = watch && POLL_MINUTES > 0 ? snapshot() : undefined;
@@ -3799,6 +3810,11 @@ async function idle(minutes: number, { wakeable = false, watch = false, state = 
     if (wakeable && woken) break;
     await Promise.race([sleep(60_000), new Promise<void>((resolve) => { if (wakeable) wakeUp = resolve; })]);
     if (wakeable && woken) break;
+    if (state !== "limit" && existsSync(WAKE_FILE)) {
+      rmSync(WAKE_FILE, { force: true });
+      log("woken (.sandcastle/WAKE); passing now");
+      break;
+    }
     if (before && (i + 1) % POLL_MINUTES === 0 && i + 1 < minutes) {
       const now = snapshot();
       const changed = now ? changes(before, now) : [];
@@ -3896,17 +3912,18 @@ for (;;) {
   if (busy()) {
     // Work is running: pass again when a slot frees up, or after the idle
     // time for what arrived meanwhile; at once when the queue just changed.
-    if (!changedQueue) await idle(unstarted.retry ? RETRY_MINUTES : IDLE_MINUTES, { wakeable: true, watch: true, state: "building" });
+    if (!changedQueue) await idle(upToNextTry(unstarted.retry ? RETRY_MINUTES : IDLE_MINUTES), { wakeable: true, watch: true, state: "building" });
     continue;
   }
   if (!worked && unstarted.retry) {
     log(`${unstarted.tickets.map((n) => `#${n}`).join(", ")} ready but not started (${unstarted.why.join("; ")}); looking again in ${RETRY_MINUTES} min`);
-    await idle(RETRY_MINUTES, { watch: true, state: "retrying" });
+    await idle(upToNextTry(RETRY_MINUTES), { watch: true, state: "retrying" });
     if (stopRequested()) await stopNicely(0);
   } else if (!worked) {
-    log(`nothing ready; sleeping ${IDLE_MINUTES} min${POLL_MINUTES > 0 ? `, or until something changes on GitHub` : ""}`);
-    await sleepNotice();
-    await idle(IDLE_MINUTES, { watch: true });
+    const minutes = upToNextTry(IDLE_MINUTES);
+    log(`nothing ready; sleeping ${minutes} min${minutes < IDLE_MINUTES ? " (a backed-off job's next try)" : ""}${POLL_MINUTES > 0 ? `, or until something changes on GitHub` : ""}`);
+    if (minutes === IDLE_MINUTES) await sleepNotice();
+    await idle(minutes, { watch: true });
     if (stopRequested()) await stopNicely(0);
   }
 }

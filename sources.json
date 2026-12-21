@@ -33,16 +33,6 @@
       "synced_commit": "4588b32ecab9ecc9fc8cc6b6c5e7d675b6004b0d"
     },
     {
-      "local_path": "skills/engineering/away",
-      "local_name": "away",
-      "source": "own"
-    },
-    {
-      "local_path": "skills/engineering/back",
-      "local_name": "back",
-      "source": "own"
-    },
-    {
       "local_path": "skills/engineering/brand",
       "local_name": "brand",
       "source": "own"
@@ -134,6 +124,16 @@
     {
       "local_path": "skills/engineering/plan-work",
       "local_name": "plan-work",
+      "source": "own"
+    },
+    {
+      "local_path": "skills/engineering/pm-down",
+      "local_name": "pm-down",
+      "source": "own"
+    },
+    {
+      "local_path": "skills/engineering/pm-up",
+      "local_name": "pm-up",
       "source": "own"
     },
     {

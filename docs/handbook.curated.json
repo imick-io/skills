@@ -4098,14 +4098,14 @@
         "update-imick-skills"
       ]
     },
-    "away": {
+    "pm-up": {
       "group": "ops",
       "next": [
-        "back",
+        "pm-down",
         "why-sleeping"
       ]
     },
-    "back": {
+    "pm-down": {
       "group": "ops",
       "next": [
         "why-sleeping",
