@@ -36,8 +36,6 @@ My own skills plus the ones I use from other authors, such as [Matt Pocock](http
 | Skill | Source | What it does |
 | --- | --- | --- |
 | [`ask-imick`](skills/engineering/ask-imick/SKILL.md) | Matt Pocock | Ask which skill or flow fits your situation. |
-| [`away`](skills/engineering/away/SKILL.md) | iMick | Put a PM agent on duty while you're away (asleep, a weekend) - it keeps the agent loop running and busy, decides what can be undone, sends stuck work back to the agents, and asks you in Slack only what it can't settle, then reports when you're back. |
-| [`back`](skills/engineering/back/SKILL.md) | iMick | End the PM's watch that /away started - it stops the PM, files its "while you were away" report, and shows what it decided, fixed and asked, and what waits on you. |
 | [`brand`](skills/engineering/brand/SKILL.md) | iMick | Choose a product's look with the user, from a few radically different looks on one preview screen to the DESIGN.md every screen is built and reviewed against. |
 | [`brief`](skills/engineering/brief/SKILL.md) | iMick | Brief an epic before it's planned - a short, high-level grill-with-docs session that captures what you already have in mind, then choose whether wayfinder runs on it manually or on autopilot. |
 | [`claim`](skills/engineering/claim/SKILL.md) | iMick | Claim a ticket to build it yourself - the next available one, or a given number - and set up its branch the way the agent loop would, then say what to do next. |
@@ -52,6 +50,8 @@ My own skills plus the ones I use from other authors, such as [Matt Pocock](http
 | [`implement-spec`](skills/engineering/implement-spec/SKILL.md) | Matt Pocock | Implement the result of /to-spec and /to-tickets in code. |
 | [`improve-codebase-architecture`](skills/engineering/improve-codebase-architecture/SKILL.md) | Matt Pocock | Scan a codebase for deepening opportunities, present them as a visual HTML report, then grill through whichever one you pick. |
 | [`plan-work`](skills/engineering/plan-work/SKILL.md) | iMick | Read-only planning for an issue on the project issue tracker. |
+| [`pm-down`](skills/engineering/pm-down/SKILL.md) | iMick | End the PM that /pm-up put in charge - it stops the PM, files its report, and shows what it did and decided, and what waits on you. |
+| [`pm-up`](skills/engineering/pm-up/SKILL.md) | iMick | Put a PM agent in charge of the agent loop while you're away (asleep, a weekend, busy) - it keeps the loop running flawlessly and busy, takes the decisions that keep work shipping, runs on your Mac what the sandboxes can't, and reports to you like to a boss. |
 | [`pr`](skills/engineering/pr/SKILL.md) | Matt Pocock | Use when writing a PR body. |
 | [`product-design`](skills/engineering/product-design/SKILL.md) | iMick | Build an epic's real UI with the user, from a fast mockup on mock data to production tickets, so human and agent share one vision of the product. |
 | [`prototype`](skills/engineering/prototype/SKILL.md) | Matt Pocock | Build a throwaway prototype to answer a design question. |

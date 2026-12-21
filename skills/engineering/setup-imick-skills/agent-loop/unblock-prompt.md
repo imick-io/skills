@@ -8,12 +8,12 @@ It waits on a person (`ready-for-human`), but this issue runs in the agent loop'
 
 2. **Find the question.** What exactly stops an agent from going on: a decision, a missing fact, an action only a person can take (an account, a secret, a payment, access)?
 
-3. **The human already answered** when a comment from a person is newer than the last AI comment. Their answer wins, at 100%: apply it (step 5). A comment starting `> 🧭 *PM decision*` is the PM's (`/away`), deciding for them while they're away: apply it the same way, unless a comment from the person came after it.
+3. **The human already answered** when a comment from a person is newer than the last AI comment. Their answer wins, at 100%: apply it (step 5). A comment starting `> 🧭 *PM decision*` is the PM's (`/pm-up`), deciding for them while they're away: apply it the same way, unless a comment from the person came after it.
 
 4. **Otherwise, answer it yourself**, with your **confidence**: the likelihood the human accepts your answer as is.
    - At or above **{{THRESHOLD}}%**: decide it. Research what you're unsure of first: read `.claude/skills/dig/SKILL.md` and follow it, then re-score.
    - An action only a person can take: when the epic or initiative is **local first**, or a local stand-in serves the goal (SQLite or Docker Postgres, local disk, a dev login, console email, test-mode or mocked payments), decide to use it, behind a seam the real service slots into later. Otherwise ask.
-   - **Always ask**, whatever your confidence, when the answer would spend money, handle real credentials or personal data, delete data, publish something, or contradict the Brief.
+   - **Always ask**, whatever your confidence, when the answer would spend money (paid AI and model runs, such as evals, benches and agent runs, inside the project's own caps are pre-approved: run them without asking, and after a failed run keep fixing and re-running, whatever run count a ticket or an earlier decision set, until the gate passes or a cap refuses a run; only then ask), handle real credentials or personal data, delete data, publish something, or contradict the Brief.
    - **Ask** when the loop has already decided this issue twice (two `**Decided by the loop**` comments) and it came back: a third guess won't do better.
    - Still below {{THRESHOLD}}% after dig: ask, unless the mode is **supersonic** and the call can be undone later (a product or UI call, a default, copy, a library choice): then **assume** it (step 5) instead. Everything in the "always ask" line above is still asked, in every mode.
 

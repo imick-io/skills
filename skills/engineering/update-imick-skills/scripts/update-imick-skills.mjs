@@ -39,6 +39,9 @@ const LOOP_TEMPLATES = "skills/engineering/setup-imick-skills/agent-loop";
 const LABELS_TEMPLATE = "skills/engineering/setup-imick-skills/triage-labels.md";
 const TRACKER = "skills/engineering/tracker";
 const SUITES_TEMPLATE = "skills/engineering/setup-imick-skills/test-suites-readme.md";
+// Skills renamed upstream: old name -> new name. A project with the old one
+// gets the new one installed and the old one removed, in one apply.
+const RENAMED = { away: "pm-up", back: "pm-down" };
 const ADDITIONS = /^# --- project additions ---$/m;
 const ADDITIONS_END = /^# --- end project additions ---$/m;
 
@@ -217,7 +220,8 @@ const plan = () => {
   // Skills: installed (skills-lock.json) vs the target; new upstream skills.
   const lock = existsSync("skills-lock.json") ? JSON.parse(read("skills-lock.json")).skills ?? {} : {};
   const mine = Object.entries(lock).filter(([, s]) => s.source === SOURCE);
-  const changedSkills = [], missingSkills = [];
+  const changedSkills = [];
+  let missingSkills = [];
   for (const [name, s] of mine) {
     const up = join(next, dirname(s.skillPath));
     const local = skillsDir && join(skillsDir, name);
@@ -230,7 +234,10 @@ const plan = () => {
   }
   const plugin = JSON.parse(read(join(next, ".claude-plugin/plugin.json"))).skills.map((p) => p.replace(/^\.\//, ""));
   const tracked = new Set(mine.map(([, s]) => dirname(s.skillPath)));
-  const newSkills = plugin.filter((p) => !tracked.has(p)).map((p) => {
+  const renamedSkills = missingSkills.filter((n) => RENAMED[n] && plugin.some((p) => p.split("/").pop() === RENAMED[n])).map((from) => ({ from, to: RENAMED[from] }));
+  missingSkills = missingSkills.filter((n) => !renamedSkills.some((r) => r.from === n));
+  const renamedTo = new Set(renamedSkills.map((r) => r.to));
+  const newSkills = plugin.filter((p) => !tracked.has(p) && !renamedTo.has(p.split("/").pop())).map((p) => {
     const md = read(join(next, p, "SKILL.md"));
     return { name: p.split("/").pop(), path: p, description: (md.match(/^description:\s*"?(.*?)"?\s*$/m)?.[1] ?? "").split(/\. Use when/)[0].slice(0, 200) };
   });
@@ -308,7 +315,7 @@ const plan = () => {
 
   json({
     installed, target, layout, skillsDir,
-    skills: { changed: changedSkills, goneUpstream: missingSkills, new: newSkills },
+    skills: { changed: changedSkills, renamed: renamedSkills, goneUpstream: missingSkills, new: newSkills },
     loop, tracker, suites, labels, unversioned,
     loopRunning: existsSync(".sandcastle/loop.pid"),
     ci: ciCheck(),
@@ -338,6 +345,22 @@ const apply = (file) => {
     const r = run("npx", ["-y", "skills@latest", "add", SOURCE, "--skill", name, "-a", agent, ...copyFlag, "-y"], { timeout: 600_000 });
     if (r.ok && p.layout === "symlinks") relink(name);
     (r.ok ? done : manual).push(r.ok ? `skill ${name} installed` : `skill ${name}: install failed: ${r.err.slice(-300)}`);
+  }
+  // Renamed skills: the new name in, then the old one out (its folders, its link, its lock entry).
+  for (const { from, to } of p.skills.renamed ?? []) {
+    if (p.layout === "copies" && skillsDir) { const l = join(skillsDir, to); if (existsSync(l) && lstatSync(l).isSymbolicLink()) rmSync(l); }
+    const r = run("npx", ["-y", "skills@latest", "add", SOURCE, "--skill", to, "-a", agent, ...copyFlag, "-y"], { timeout: 600_000 });
+    if (!r.ok) { manual.push(`skill ${from} -> ${to}: install of ${to} failed, ${from} kept: ${r.err.slice(-300)}`); continue; }
+    if (p.layout === "symlinks") relink(to);
+    for (const dir of [".claude/skills", ".agents/skills"]) {
+      const old = join(dir, from);
+      try { if (lstatSync(old)) rmSync(old, { recursive: true, force: true }); } catch { /* not there */ }
+    }
+    if (existsSync("skills-lock.json")) {
+      const lock = JSON.parse(read("skills-lock.json"));
+      if (lock.skills?.[from]) { delete lock.skills[from]; writeFileSync("skills-lock.json", JSON.stringify(lock, null, 2) + "\n"); }
+    }
+    done.push(`skill ${from} renamed upstream: ${to} installed, ${from} removed (/${from} is now /${to})`);
   }
   if (p.layout === "copies" && !hadAgents && skillsDir === ".claude/skills" && existsSync(".agents/skills")) {
     // The CLI may have created the universal dir even with --copy; a copies repo doesn't keep it.
