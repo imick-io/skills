@@ -594,7 +594,8 @@ type Ticket = { number: number; title: string; kind: "build" | "bug" | "suite"; 
 const whoLabel = (t: Ticket) => (t.kind === "bug" ? LABEL.bug : LABEL.build);
 
 const sh = (cmd: string, args: string[], cwd?: string) =>
-  execFileSync(cmd, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  // 256 MB: the default 1 MB overflows (ENOBUFS) on large `gh` listings, which failed every pass.
+  execFileSync(cmd, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 256 * 1024 * 1024 }).trim();
 const gh = (...args: string[]) => sh("gh", args);
 const ghJson = <T,>(...args: string[]): T => JSON.parse(gh(...args));
 const git = (cwd: string | undefined, ...args: string[]) => sh("git", args, cwd);
@@ -665,7 +666,8 @@ const sandboxesOnMachine = () => {
     return 0; // docker not answering: the sandbox's own start says so
   }
 };
-const isLimit = (reason: string) => /usage limit|rate limit|429/i.test(reason);
+// Claude Code's own words too ("You've hit your weekly limit", "…your org's monthly spend limit"): a limit sleeps, it isn't a ticket's failure.
+const isLimit = (reason: string) => /usage limit|rate limit|429|hit your [^\n]*limit|spend limit|credit balance/i.test(reason);
 const repo = gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner");
 const me = gh("api", "user", "--jq", ".login");
 
