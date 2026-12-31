@@ -47,11 +47,19 @@ A slice that comes to a few dozen lines of change is a sign it was cut too fine,
 
 **Then prefer wide over deep.** Agents build tickets with no open blockers side by side, so a batch's speed is set by its longest chain, not its size. Give each ticket as few blocking edges as it truly needs. Measure the batch's **shape**: how many tickets, how many can run at once (the widest frontier), and the longest chain of blocking edges.
 
+**Keep the epic small.** An epic is checked and merged as a whole, so its last mile grows faster than its ticket count: more screens to check in each round, more rounds, more conflicts with what landed on `main` meanwhile. Past about 15 tickets, propose cutting it in two along something a user could already use, the second epic blocked by the first, and say in the quiz what each half ships.
+
 **Contract first** is the usual way to turn a chain into a fan. When three or more tickets need a shape another one introduces (a schema, an API's types and routes, a component's props), cut a small first ticket that lands only that shape: the types, the migration, stubbed routes or components that return placeholder data. Every other ticket is blocked by that one alone and fills in its own part, so `A → B → C → D` becomes `A → {B, C, D}`. Keep the contract ticket thin; it is the one everything waits on.
 
 **Blocked by another epic.** When the parent epic is blocked by other epics, give each ticket that needs one of them a blocking edge to that epic's issue (or to the specific ticket it needs), and none to the tickets that don't. A loop running with `AGENTS_EPIC_GATE=ticket` then starts the free ones early instead of holding the whole epic back.
 
 **Wide refactors are the exception to vertical slicing.** A **wide refactor** is one mechanical change (rename a column, retype a shared symbol) whose **blast radius** fans across the whole codebase, so a single edit breaks thousands of call sites at once and no vertical slice can land green. Don't force it into a tracer bullet; sequence it as **expand–contract**. First expand: add the new form beside the old so nothing breaks. Then migrate the call sites over in batches sized by blast radius (per package, per directory), each batch its own ticket blocked by the expand, keeping CI green batch to batch because the old form still exists. Finally contract: delete the old form once no caller remains, in a ticket blocked by every migrate batch. When even the batches can't stay green alone, keep the sequence but let them share an integration branch that all block a final integrate-and-verify ticket; green is promised only there.
+
+### 3a. What done means
+
+When the project has a `docs/agents/done-means.md`, read it: the cases its bugs come from, beyond any one ticket's criteria. Give each ticket a **Done means** list of the lines it can reach, two to five, each made concrete for that ticket ("a bookkeeper with read-only access sees the invoice but no Edit button", not "handles roles"). Leave out the lines it can't reach, and the list itself when none apply. Without the file, do the same from the roles, languages and screen sizes the product has.
+
+A case written here costs a line; found after the epic is built, it costs a bug ticket and another check of the whole epic.
 
 ### 3b. Run tickets for the slow suites
 
@@ -110,6 +118,10 @@ Do NOT close or modify any parent issue.
 - [ ] Acceptance criterion 1
 - [ ] Acceptance criterion 2
 
+**Done means:**
+
+- [ ] A case from `docs/agents/done-means.md` this ticket can reach, made concrete
+
 </local-ticket-template>
 
 <issue-template>
@@ -126,6 +138,10 @@ The end-to-end behaviour this ticket makes work, from the user's perspective, no
 
 - [ ] Criterion 1
 - [ ] Criterion 2
+
+## Done means
+
+- [ ] A case from `docs/agents/done-means.md` this ticket can reach, made concrete
 
 ## Blocked by
 

@@ -588,7 +588,9 @@ async function handle(triggers, status) {
     const key = items.find((t) => t.n === a.n)?.key ?? (a.n ? `ask:${a.n}` : null);
     if (key) state.parked[key] = { at: new Date().toISOString(), why: "asked you" };
   }
-  for (const key of result.resolved ?? []) delete state.attempts[key];
+  // A `pr:` key names one commit, so its tries never start over: a fix pushes a new
+  // commit and a new key. Red again on the same commit after "resolved" is no progress.
+  for (const key of result.resolved ?? []) if (!key.startsWith("pr:")) delete state.attempts[key];
   if (result.restartLoop) restartLoop(result.restartWhy || "the PM restarted it to clear its backoffs");
   if (result.stopRestarting) state.parked["loop-crash"] = { at: new Date().toISOString(), why: "the PM asked you" };
   driveHostRuns();

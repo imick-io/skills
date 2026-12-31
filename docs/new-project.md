@@ -134,6 +134,17 @@ Set `AGENTS_SANDBOX=isolated` in `.sandcastle/.env` to avoid it. Sandboxes on a 
 
 It works with any Docker-compatible runtime. [OrbStack](https://orbstack.dev) also speeds up plain bind mounts, if you'd rather keep the default (free for personal use, paid for commercial). The measurements and the alternatives considered are in [research/mac-container-runtimes-file-io.md](research/mac-container-runtimes-file-io.md) and [research/cloud-sandboxes-for-agent-loop.md](research/cloud-sandboxes-for-agent-loop.md).
 
+### Local CI on a second machine
+
+Local CI and the agents compete for the same memory, so the loop runs an epic's CI first and its check after. Another machine on your network (a Mac mini, an old laptop with Linux) can take the CI, and then the two run at the same time. The loop stays where it is and drives that machine's Docker over SSH: the repo is copied in and the output comes back, so it needs no clone and no secrets of its own.
+
+1. On that machine: install Docker (or OrbStack), and turn on remote login (macOS: System Settings → General → Sharing → Remote Login).
+2. From the loop's machine, log in with a key, without a password prompt: `ssh-copy-id you@mini.local`, then `docker -H ssh://you@mini.local ps` has to answer.
+3. Give it the sandbox image, now and after each rebuild: `docker save <image> | docker -H ssh://you@mini.local load` (`docker images | grep sandcastle` names it). Both machines need the same kind of processor; otherwise build the image there.
+4. In `.sandcastle/.env`: `AGENTS_CI_DOCKER_HOST=ssh://you@mini.local`. Try it with `npm run agents -- --ci`, then restart the loop.
+
+With enough memory for both on one machine, `AGENTS_VERIFY_WITH_CI=1` runs them side by side without a second one.
+
 ## 7. Review and merge
 
 An epic's PR is ready when **`epic-gate`** is green: no open tickets, no `mocks/` left, `verify-epic` passed. Failures `verify-epic` found are already tickets the loop is fixing. Review the PR and merge it: the epic closes, then its milestone, then the initiative when it was the last epic (or it comments, if parked areas remain).
