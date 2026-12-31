@@ -337,19 +337,21 @@ const apply = (file) => {
   const copyFlag = p.layout === "copies" ? ["--copy"] : [];
   const hadAgents = existsSync(".agents");
 
+  // npx refuses to run in a repo whose package.json pins pnpm (EBADDEVENGINES).
+  const skillsCli = (args) => (existsSync("pnpm-lock.yaml") ? ["pnpm", ["dlx", ...args]] : ["npx", ["-y", ...args]]);
   // Skills.
   const chosen = (flag("--skills") ?? "").split(",").filter(Boolean);
   const toInstall = [...p.skills.changed.map((s) => s.name), ...chosen];
   for (const name of toInstall) {
     if (p.layout === "copies" && skillsDir) { const l = join(skillsDir, name); if (existsSync(l) && lstatSync(l).isSymbolicLink()) rmSync(l); }
-    const r = run("npx", ["-y", "skills@latest", "add", SOURCE, "--skill", name, "-a", agent, ...copyFlag, "-y"], { timeout: 600_000 });
+    const r = run(...skillsCli(["skills@latest", "add", SOURCE, "--skill", name, "-a", agent, ...copyFlag, "-y"]), { timeout: 600_000 });
     if (r.ok && p.layout === "symlinks") relink(name);
     (r.ok ? done : manual).push(r.ok ? `skill ${name} installed` : `skill ${name}: install failed: ${r.err.slice(-300)}`);
   }
   // Renamed skills: the new name in, then the old one out (its folders, its link, its lock entry).
   for (const { from, to } of p.skills.renamed ?? []) {
     if (p.layout === "copies" && skillsDir) { const l = join(skillsDir, to); if (existsSync(l) && lstatSync(l).isSymbolicLink()) rmSync(l); }
-    const r = run("npx", ["-y", "skills@latest", "add", SOURCE, "--skill", to, "-a", agent, ...copyFlag, "-y"], { timeout: 600_000 });
+    const r = run(...skillsCli(["skills@latest", "add", SOURCE, "--skill", to, "-a", agent, ...copyFlag, "-y"]), { timeout: 600_000 });
     if (!r.ok) { manual.push(`skill ${from} -> ${to}: install of ${to} failed, ${from} kept: ${r.err.slice(-300)}`); continue; }
     if (p.layout === "symlinks") relink(to);
     for (const dir of [".claude/skills", ".agents/skills"]) {

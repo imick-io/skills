@@ -3076,9 +3076,10 @@
       "who": "Agent loop",
       "body": "When every ticket of an epic is closed, the loop opens the epic's PR and runs verify-epic in the running app: acceptance criteria, user stories, API contracts and the agreed screens.",
       "points": [
-        "A failure becomes a bug ticket; the loop fixes it and verifies again.",
+        "The first check covers everything, in four parts side by side; after the fixes, what they changed, then the whole once more.",
+        "What would mislead, block, expose or lose data becomes a bug ticket and holds the merge; the rest waits on one ticket for after it.",
         "Slow suites the epic touches run before the PR opens (see Versions and slow suites).",
-        "With local CI on (AGENTS_CI), the loop runs the project's CI itself, once, before verifying."
+        "With local CI on (AGENTS_CI), the loop runs the project's CI itself, once, before verifying, or beside it on a second machine."
       ],
       "tags": [
         {
@@ -4269,6 +4270,10 @@
       "says": "Where the glossary and ADRs live"
     },
     {
+      "file": "docs/agents/done-means.md",
+      "says": "What every ticket has to hold for beyond its criteria: roles, languages, phone, empty and failed states"
+    },
+    {
       "file": "docs/agents/preview.md",
       "says": "Where verify-epic finds the running app"
     },
@@ -4711,7 +4716,7 @@
           "items": [
             {
               "title": "Design rounds in the loop",
-              "body": "With a `DESIGN.md`, an agent that did not build the screens photographs the ticket's own screens, at desktop and phone width, light and dark, and judges them once. Must-fix findings that are the ticket's own are fixed and re-checked, three rounds at most (`AGENTS_DESIGN_ROUNDS`). The ticket then lands; what is still open, or outside the ticket, is listed on the epic."
+              "body": "With a `DESIGN.md`, an agent that did not build the screens photographs the ticket's own screens, at desktop and phone width, light and dark, and judges them once. Must-fix findings that are the ticket's own are fixed and re-checked, three rounds at most (`AGENTS_DESIGN_ROUNDS`), one on a bug. The ticket then lands; what is still open, or outside the ticket, is listed on the epic."
             },
             {
               "title": "The whole epic, once",
@@ -5290,6 +5295,31 @@
               "A local CI run longer than this counts as red."
             ],
             [
+              "AGENTS_CI_DOCKER_HOST",
+              "unset",
+              "Run local CI on another machine's Docker, for example `ssh://you@mini.local`. The epic's check then runs beside it instead of after it."
+            ],
+            [
+              "AGENTS_VERIFY_WITH_CI",
+              "unset",
+              "`1`: check the epic while its CI runs. On by itself when CI has its own machine."
+            ],
+            [
+              "AGENTS_VERIFY_BLOCKS",
+              "serious",
+              "What holds an epic's merge. `serious`: wrong numbers, security, lost data, broken flows, missed criteria; the rest waits on a ticket for after the merge. `all`: everything."
+            ],
+            [
+              "AGENTS_VERIFY_PARALLEL",
+              "AGENTS_MAX_PARALLEL, at most 4",
+              "Parts of an epic's check that run at once, a sandbox each."
+            ],
+            [
+              "AGENTS_MERGE_BASE_HOURS",
+              "24",
+              "An epic branch with nothing building gets `main` merged in at least this often. `0`: only when a ticket starts."
+            ],
+            [
               "AGENTS_SUITES",
               "epic",
               "`epic`: slow suites run before each epic merges. `version`: once per version, on a version branch."
@@ -5322,6 +5352,11 @@
               "AGENTS_DESIGN_ROUNDS",
               "3",
               "Rounds of screenshot review and re-check on a ticket that changes screens. `0` turns them off."
+            ],
+            [
+              "AGENTS_DESIGN_ROUNDS_BUG",
+              "1",
+              "The same, on a bug ticket."
             ],
             [
               "AGENTS_DESIGN_FILES",

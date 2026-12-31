@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 An epic's PR to `main` is up: every ticket in its milestone is closed. Before a person reviews and merges it, check that the epic actually does what it promised, **in the running app**, and turn every gap into a ticket the agent loop can pick up.
 
-The agent loop runs this after it opens an epic PR, and again whenever fixes land on that epic. A person can run it too: `/verify-epic <pr>`.
+The agent loop runs this after it opens an epic PR, cut into parts that run side by side (criteria, API, screens, trying to break it), and again whenever fixes land on that epic: first on what the fixes changed, then once more on the whole. A person can run it too: `/verify-epic <pr>`.
 
 Read the tracker doc, `docs/agents/triage-labels.md`, `docs/agents/preview.md` and `docs/agents/team.md`. If they don't exist, tell the user to run `/setup-imick-skills`. Every comment starts with:
 
@@ -35,7 +35,9 @@ Read the tracker doc, `docs/agents/triage-labels.md`, `docs/agents/preview.md` a
 
    Credentials for a protected preview come from the environment variables `preview.md` names. Sign in only with test accounts from the project's seed or fixture files. If the app can't be reached, stop: the status goes red with the reason.
 
-3. **Check, in this order**, driving the app in a browser (Claude in Chrome when present, else `agent-browser`, else Playwright) and recording a verdict and evidence for each:
+3. **List, then check.** Write the list of everything to check first, one line per criterion, story, endpoint and screen. The run is done when every line has a verdict, not when it has found enough: a bug left for the next run costs a whole round of fixes and checks.
+
+   Check in this order, driving the app in a browser (Claude in Chrome when present, else `agent-browser`, else Playwright) and recording a verdict and evidence for each:
    1. **Smoke**: the app loads; no console errors or failed requests on the epic's pages.
    2. **Each ticket's acceptance criteria**, one by one.
    3. **The spec's user stories** not already covered by a ticket's criteria.
@@ -50,10 +52,13 @@ Read the tracker doc, `docs/agents/triage-labels.md`, `docs/agents/preview.md` a
    - **an ambiguous criterion**: read the spec, the map's Decisions and the epic's Brief, take the reading they support, and judge on that;
    - **a visual difference that might be intended**: it passes when it follows `DESIGN.md` and the ticket that built it, and fails when it breaks either.
 
+   **Then sort the fails.** One **holds the merge** when a person using it today would be misled, stuck, exposed or out of data: wrong numbers, a security or permission gap, lost or corrupted data, a flow that can't be finished, a crash, or an acceptance criterion that isn't met. Everything else (spacing, wording that reads badly but isn't wrong, a missing nicety, a rare state that looks rough) waits for **after the merge**. A finding you can't show with steps and a result isn't a fail.
+
    What is left for **unsure** is a call that would contradict the Brief or an ADR, and what needs access you don't have (a real device, a paid account, production data).
 
 4. **File the gaps**, after checking open issues in the milestone so nothing is filed twice:
-   - each **fail** becomes its own ticket: title the broken behaviour, labels `bug` + `ready-for-agent-debugging`, the epic's milestone and area, the evidence (steps, starting URL, what happened vs what the criterion says), and "Found by verify-epic on #<pr>". Unassigned, so the loop claims it.
+   - what waits for after the merge goes on one ticket for the epic, "Polish after epic #<n>", one checklist line each, label `bug`, in no milestone, **blocked by** the epic and labelled `ready-for-agent` once the link is set: it neither holds the merge nor starts before it.
+   - each **fail** that holds the merge becomes its own ticket: title the broken behaviour, labels `bug` + `ready-for-agent-debugging`, the epic's milestone and area, the evidence (steps, starting URL, what happened vs what the criterion says), and "Found by verify-epic on #<pr>". Unassigned, so the loop claims it.
    - all **unsure** verdicts go into one ticket, "Verify-epic: needs a person's call", labels `ready-for-human`, assigned to the area's default person, one checklist line per item, its body starting with `**Needs you:** judge <n> item(s) verify-epic couldn't`.
 
    File every gap from this run at once, and leave them independent: link one as **blocked by** another only when it really can't be fixed first. The loop works independent tickets side by side; a chain is fixed one at a time, with a check between each.
@@ -75,6 +80,6 @@ Read the tracker doc, `docs/agents/triage-labels.md`, `docs/agents/preview.md` a
    | Screen: settings page | ✓ | |
    ```
 
-   Then set the status on the head commit: `success` only when every verdict passed; otherwise `failure`, with a description such as "2 failed, 1 needs a person". The `epic-gate` check reads it. When nothing failed and the person's call is later closed as done, the agent loop sets the status to `success` itself; without the loop, set it by hand once the call is closed.
+   Then set the status on the head commit: `success` when nothing holds the merge and nothing waits on a person; otherwise `failure`, with a description such as "2 failed, 1 needs a person". The `epic-gate` check reads it. When nothing failed and the person's call is later closed as done, the agent loop sets the status to `success` itself; without the loop, set it by hand once the call is closed.
 
    **Leave CI to the fixes.** Don't push to the epic branch yourself, and don't re-run the PR's failed CI jobs by hand while fix tickets are open or building. Every push and every re-run runs the project's whole suite again. The loop (or `/run-epic`) lands the fixes as one batch: the pushes before the last one say `[skip ci]`, so CI runs once, on the branch with every fix in.

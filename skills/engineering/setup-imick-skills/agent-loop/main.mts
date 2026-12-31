@@ -172,11 +172,13 @@
 // Adapted from Sandcastle's parallel-planner-with-review template
 // (https://github.com/mattpocock/sandcastle, MIT).
 
+import "./freeze-safe-timers.mts";
 import * as sandcastle from "@ai-hero/sandcastle";
 import { docker } from "@ai-hero/sandcastle/sandboxes/docker";
 import { isolatedDocker, sweepContainers } from "./isolated-docker.mts";
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -297,6 +299,14 @@ const POLL_MINUTES = Number(process.env.AGENTS_POLL_MINUTES ?? 2);
 const EPIC_GATE = process.env.AGENTS_EPIC_GATE === "ticket" ? "ticket" : "epic";
 // A pending epic check older than this is taken to have died, and run again.
 const CHECK_STALE_MINUTES = 60;
+// What holds an epic's merge when its check finds it. `serious` (default):
+// wrong numbers, security, lost data, a broken flow, a missed acceptance
+// criterion; the rest goes on a ticket that starts once the epic is merged.
+// `all`: every finding holds it, for a product whose main is live.
+const VERIFY_BLOCKS = process.env.AGENTS_VERIFY_BLOCKS === "all" ? "all" : "serious";
+// How many hours an epic branch goes without its base merged in. Tickets
+// starting merge it anyway; this is for an epic with none building. 0: never.
+const MERGE_BASE_HOURS = Number(process.env.AGENTS_MERGE_BASE_HOURS ?? 24);
 const VERIFY_SKIP = (process.env.AGENTS_VERIFY_SKIP ?? ".sandcastle/**,.claude/**,docs/**,*.md,tracker/**")
   .split(",").map((g) => g.trim()).filter(Boolean);
 // Design rounds, as in /run-design-epic: in a project with a DESIGN.md, a
@@ -324,6 +334,9 @@ const VERIFY_SKIP = (process.env.AGENTS_VERIFY_SKIP ?? ".sandcastle/**,.claude/*
 // back) picks up with a re-check of what was open, not a new review (when
 // this machine still has its record in DESIGN_SHOTS).
 const DESIGN_ROUNDS = Number(process.env.AGENTS_DESIGN_ROUNDS ?? 3);
+// A bug fix changes little on a screen: one review, and its must-fixes are
+// fixed and left for the epic's check instead of being photographed again.
+const DESIGN_ROUNDS_BUG = Math.min(DESIGN_ROUNDS, Number(process.env.AGENTS_DESIGN_ROUNDS_BUG ?? 1));
 const DESIGN_FILES = (process.env.AGENTS_DESIGN_FILES ?? "*.tsx,*.jsx,*.vue,*.svelte,*.astro,*.css,*.scss")
   .split(",").map((g) => g.trim()).filter(Boolean);
 const NOT_SCREENS = ["*.test.*", "*.spec.*", "*.stories.*"];
@@ -366,6 +379,8 @@ const EPIC_BRANCH = /`((?:epic|version)\/[^`]+)`/;
 // relabelled it for the agents after the hand-over.
 const SUITE_CHECK = "<!-- agents:suite-check -->";
 const MAX_PARALLEL = Number(process.env.AGENTS_MAX_PARALLEL ?? 3);
+// The parts of an epic's check that run at once, each in a sandbox of its own.
+const VERIFY_PARALLEL = Math.max(1, Number(process.env.AGENTS_VERIFY_PARALLEL ?? Math.min(4, MAX_PARALLEL)));
 // Sandboxes on this machine, every project's loop counted: with two loops on
 // one machine, each within its own AGENTS_MAX_PARALLEL, the apps and test
 // runs of all of them still share its memory, and the out-of-memory kills
@@ -391,6 +406,15 @@ const CHECK = process.env.AGENTS_CHECK?.trim();
 const CI = process.env.AGENTS_CI?.trim();
 const CI_MAX_MINUTES = Number(process.env.AGENTS_CI_MAX_MINUTES ?? 60);
 const CI_CONTEXT = "ci-local";
+// A second machine for local CI: the address of its Docker ("ssh://you@mini").
+// The repo is copied in and the output comes back, as in an isolated sandbox,
+// so that machine needs Docker, this project's image and an SSH key, nothing
+// else. CI then stops competing with the agents for this machine's memory.
+const CI_DOCKER_HOST = process.env.AGENTS_CI_DOCKER_HOST?.trim();
+// Local CI and the epic's check side by side instead of one after the other.
+// It saves the shorter of the two on every round, and needs the memory for
+// both: on by default only when CI has a machine of its own.
+const VERIFY_WITH_CI = process.env.AGENTS_VERIFY_WITH_CI ? process.env.AGENTS_VERIFY_WITH_CI === "1" : Boolean(CI_DOCKER_HOST);
 // Where a sandbox on a branch runs. "bind" (the default) bind-mounts its
 // worktree; "isolated" copies the repo in and the commits out, mounting
 // nothing of the checkout (isolated-docker.mts): much faster installs on
@@ -578,8 +602,10 @@ const bindMounts = () => {
     { hostPath: resolve(WORKTREES), sandboxPath: resolve(WORKTREES), readonly: true },
   ];
 };
-const container = (branch?: string, opts: { merges?: boolean } = {}) =>
-  branch && SANDBOX === "isolated" && !opts.merges
+const container = (branch?: string, opts: { merges?: boolean; ci?: boolean } = {}) =>
+  branch && opts.ci && CI_DOCKER_HOST
+    ? isolatedDocker({ cachePath: SANDBOX_CACHE, env: sandboxEnv, host: CI_DOCKER_HOST })
+    : branch && SANDBOX === "isolated" && !opts.merges
     ? isolatedDocker({ cachePath: SANDBOX_CACHE, env: sandboxEnv })
     : docker({ mounts: bindMounts(), env: sandboxEnv });
 
@@ -1363,6 +1389,19 @@ function background(what: string, job: () => Promise<void>, done: () => void): P
     });
 }
 
+// A pass talks to git and GitHub synchronously, which freezes every job beside
+// it. The sandbox library's start-up limits (30 s for the worktree) keep
+// counting meanwhile, so a sandbox started just before two minutes of GitHub
+// calls "times out" without having run. The pass waits for a job it started to
+// get its sandbox up, or to end, before it goes on.
+const START_GRACE_MS = 180_000; // the worktree (30 s) and the copy into the sandbox (120 s), with room
+async function letItStart(job: Promise<void> | undefined) {
+  if (!job) return;
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([job, new Promise<void>((done) => { timer = setTimeout(done, START_GRACE_MS); })]);
+  clearTimeout(timer);
+}
+
 // A job that fails, or runs and changes nothing, would run again on the
 // next pass, and the pass would count it as work: the loop never sleeps, and
 // pays for a model run each time that goes nowhere. Instead the job backs off,
@@ -1431,6 +1470,7 @@ async function pass(): Promise<number> {
   const started = stopRequested() ? 0 : await fill();
   let other = stopRequested() ? 0 : await verifyEpics();
   if (!stopRequested()) other += await mergeTicketPrs();
+  if (!stopRequested()) keepEpicsFresh();
   if (!stopRequested()) other += await resolveEpicConflicts();
   if (!stopRequested()) other += await triage();
   if (!stopRequested()) other += await unblock();
@@ -1528,6 +1568,7 @@ async function fill(): Promise<number> {
       claimedAt.delete(t.number);
       running.delete(t.number);
     }));
+    await letItStart(running.get(t.number));
     started++;
   }
   const others = busy.length ? ` (already building ${busy.map((t) => `#${t.number}`).join(", ")})` : "";
@@ -1720,7 +1761,7 @@ const ownFinding = (f: Finding) => f.scope !== "elsewhere";
 const blocking = (f: Finding) => f.severity === "must" && ownFinding(f);
 // The critic's last <design> tag, or nothing when it gave none that parses.
 function designVerdict(stdout: string): DesignReview | undefined {
-  const raw = [...stdout.matchAll(/<design>([\s\S]*?)<\/design>/g)].at(-1)?.[1].trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n\s*```$/, "$1");
+  const raw = [...stdout.matchAll(/<design>([\s\S]*?)<\/design>/g)].at(-1)?.[1]?.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n\s*```$/, "$1");
   try {
     return designSchema.parse(JSON.parse(raw ?? ""));
   } catch {
@@ -1824,7 +1865,7 @@ function pruneDesignShots() {
 }
 
 function changesScreens(t: Ticket): boolean {
-  if (DESIGN_ROUNDS < 1 || t.kind === "suite" || !tryGit(undefined, "cat-file", "-e", `${t.branch}:DESIGN.md`)) return false;
+  if ((t.kind === "bug" ? DESIGN_ROUNDS_BUG : DESIGN_ROUNDS) < 1 || t.kind === "suite" || !tryGit(undefined, "cat-file", "-e", `${t.branch}:DESIGN.md`)) return false;
   const files = git(undefined, "diff", "--name-only", `${t.epic ? t.epic.branch : "origin/main"}...${t.branch}`).split("\n").filter(Boolean);
   return files.some((f) => DESIGN_FILES.some((g) => matchesGlob(f, g)) && !NOT_SCREENS.some((g) => matchesGlob(f, g)));
 }
@@ -1933,7 +1974,8 @@ async function designRounds(box: sandcastle.Sandbox, t: Ticket): Promise<void> {
   const first = resume ? resume.round + 1 : 1;
   // A ticket an older loop handed back gets its re-checks again; one a restart
   // cut short gets what was left of them, and one at least.
-  const last = !resume ? DESIGN_ROUNDS : resume.status === "handed back" ? resume.round + Math.max(1, DESIGN_ROUNDS - 1) : Math.max(DESIGN_ROUNDS, first);
+  const rounds = t.kind === "bug" ? DESIGN_ROUNDS_BUG : DESIGN_ROUNDS;
+  const last = !resume ? rounds : resume.status === "handed back" ? resume.round + Math.max(1, rounds - 1) : Math.max(rounds, first);
   if (resume) log(`#${t.number}: design picks up at round ${first} with a re-check of ${open.length} must-fix finding(s) (${resume.status} at round ${resume.round})`);
   const routed = new Set<string>();
   const fix = (round: number, findings: Finding[]) => timed(`#${t.number} design fix ${round}`, () => box.run({
@@ -2042,6 +2084,17 @@ async function build(t: Ticket): Promise<number> {
   }
 }
 
+// Whether a tool's output names one of these files. Tools run per package print
+// paths from the package's folder, so a file counts by its path without its
+// first folders too, down to its last two parts; a file at the root by its name.
+function namesAny(output: string, files: string[]): boolean {
+  const text = plain(output);
+  return files.some((f) => {
+    const parts = f.split("/");
+    return text.includes(parts.length > 3 ? parts.slice(-2).join("/") : parts.at(-1)!);
+  });
+}
+
 // AGENTS_CHECK, run by the loop in the ticket's sandbox once the review is
 // done. Red: one fix run gets the output, and the check runs again. Still
 // red: said on the issue, and the ticket lands (CI is the judge from there);
@@ -2051,13 +2104,22 @@ async function checkBeforeLanding(box: sandcastle.Sandbox, t: Ticket) {
   const run = async () => {
     try {
       const out = await box.exec(`if [ -f .sandcastle/sandbox-env ]; then . .sandcastle/sandbox-env; fi; timeout 900 sh -c '${CHECK.replaceAll("'", `'\\''`)}' 2>&1`);
-      return { ok: out.exitCode === 0, tail: out.stdout.split("\n").slice(-60).join("\n") };
+      return { ok: out.exitCode === 0, tail: out.stdout.split("\n").slice(-60).join("\n"), all: out.stdout };
     } catch (error) {
-      return { ok: false, tail: String(error).slice(0, 2000) };
+      return { ok: false, tail: String(error).slice(0, 2000), all: "" };
     }
   };
   let result = await run();
   if (result.ok) return;
+  // Red without naming a file this branch changed: the failure was there before
+  // (generated files, another ticket's leftovers), and a fix run told to leave
+  // other files alone can only come back with it still red.
+  const files = git(undefined, "diff", "--name-only", `${t.epic ? `origin/${t.epic.branch}` : "origin/main"}...${t.branch}`).split("\n").filter(Boolean);
+  if (result.all.trim() && !namesAny(result.all, files)) {
+    comment(t.number, `## Check before landing\n\n\`${CHECK}\` is red, but on no file this ticket changed, so no fix run was started and the ticket lands. Its last lines:\n\n\`\`\`\n${result.tail.slice(-3000)}\n\`\`\``);
+    log(`#${t.number}: \`${CHECK}\` is red, on no file this ticket changed; landing without a fix run`);
+    return;
+  }
   log(`#${t.number}: \`${CHECK}\` is red after the review; one fix run`);
   await timed(`#${t.number} check fix`, () => box.run({
     name: `#${t.number} check fix`,
@@ -2335,6 +2397,7 @@ async function verifyEpics(): Promise<number> {
     if (e.labels.some((l) => l.name === LABEL.backlog || l.name === LABEL.manual)) continue; // parked or hand-run: its PR is a person's too
     try {
       ran += await verifyEpic(e);
+      await letItStart(checking.get(e.number)); // its CI or its check, when one just started
     } catch (error) {
       // One epic's check failing (a hung run, gh down) doesn't hold up the others.
       const reason = String(error);
@@ -2414,12 +2477,38 @@ async function verifyEpic(e: { number: number; title: string; body: string; labe
     }
     return 0;
   }
-  git(undefined, "fetch", "--quiet", "origin", branch);
-  // Local CI first: verifying a head whose tests are red is a run wasted.
+  git(undefined, "fetch", "--quiet", "origin", branch, base);
+  // Its base first: what CI and the check judge is what will be merged, and a
+  // conflict found after both of them would cost both again.
+  const epic = epicFor(milestone);
+  if (epic) {
+    if (conflictOpen(epic)) return 0; // an agent is on it, or it's asked of you
+    if (conflictsWith(`origin/${base}`, `origin/${branch}`)) { conflictTicket(epic); return 1; }
+    const judged = [CI ? commitStatus(pr.headRefOid, CI_CONTEXT) : undefined, verifyStatus(pr.headRefOid)]
+      .some((x) => x && (x.state === "success" || x.state === "failure" || (x.state === "pending" && !leftBehind(x))));
+    if (!judged && !tryGit(undefined, "merge-base", "--is-ancestor", `origin/${base}`, `origin/${branch}`)) {
+      if (prepareEpic(epic)) log(`epic #${e.number}: merged ${base} into ${branch} before its checks`);
+      return 1; // the next pass reads the new head, or the conflict ticket
+    }
+  }
+  const runBoth = (jobs: { what: string; run: () => Promise<void> }[]) => {
+    checking.set(e.number, background(jobs.map((j) => j.what).join(" and "), async () => {
+      const failed = (await Promise.allSettled(jobs.map((j) => j.run()))).filter((o) => o.status === "rejected");
+      if (failed.length) throw failed.find((o) => isLimit(String(o.reason)))?.reason ?? failed[0]!.reason;
+    }, () => checking.delete(e.number)));
+    return 1;
+  };
+  // Local CI first, or beside the check (VERIFY_WITH_CI): one after the other,
+  // a head whose tests are red isn't checked for nothing.
+  let ciJob: { what: string; run: () => Promise<void> } | undefined;
+  let ciPending = false;
   if (CI) {
     const ci = commitStatus(pr.headRefOid, CI_CONTEXT);
     const fresh = Date.now() - Date.parse(ci.updatedAt) < (CI_MAX_MINUTES + 15) * 60_000;
-    if (ci.state === "pending" && fresh) return 0; // running, here or in another loop
+    if (ci.state === "pending" && fresh && !leftBehind(ci)) { // running in another loop
+      if (!VERIFY_WITH_CI) return 0;
+      ciPending = true;
+    }
     if (ci.state === "failure") {
       // Its ticket holds the epic until a fix moves the head. One closed with
       // no new commit (the failure didn't reproduce) gets a second run; red
@@ -2428,11 +2517,16 @@ async function verifyEpic(e: { number: number; title: string; body: string; labe
       if (tickets.some((t) => t.state === "OPEN") || ciRetried.has(pr.headRefOid)) return 0;
       if (tickets.length) ciRetried.add(pr.headRefOid);
     }
-    if (ci.state !== "success") {
-      gh("api", `repos/${repo}/statuses/${pr.headRefOid}`, "-f", "state=pending", "-f", `context=${CI_CONTEXT}`, "-f", `description=Running (agent loop on ${hostname()})`);
-      log(`running CI locally for epic #${e.number} (PR #${pr.number} at ${pr.headRefOid.slice(0, 7)}): \`${CI}\``);
-      checking.set(e.number, background(`Local CI of epic #${e.number}`, () => localCi(e, pr!, branch, milestone), () => checking.delete(e.number)));
-      return 1;
+    if (ci.state !== "success" && !ciPending) {
+      ciJob = {
+        what: `Local CI of epic #${e.number}`,
+        run: async () => {
+          gh("api", `repos/${repo}/statuses/${pr!.headRefOid}`, "-f", "state=pending", "-f", `context=${CI_CONTEXT}`, "-f", `description=Running ${HERE}`);
+          log(`running CI locally for epic #${e.number} (PR #${pr!.number} at ${pr!.headRefOid.slice(0, 7)})${CI_DOCKER_HOST ? ` on ${CI_DOCKER_HOST}` : ""}: \`${CI}\``);
+          await localCi(e, pr!, branch, milestone);
+        },
+      };
+      if (!VERIFY_WITH_CI) return runBoth([ciJob]);
     }
   }
   const status = verifyStatus(pr.headRefOid);
@@ -2449,24 +2543,64 @@ async function verifyEpic(e: { number: number; title: string; body: string; labe
       verified = "success";
     }
   }
-  if (!verified && carryVerified(pr.number, pr.headRefOid)) verified = "success";
-  if (verified === "success" && unblocks(modeOf(e.labels.map((l) => l.name)))) return mergeEpic(pr, e, branch, milestone, base);
-  if (verified === "success" || verified === "failure") return 0; // this commit is done
-  // Pending: another loop (or this one before a restart) is checking it. A
-  // check that never finished frees the commit after CHECK_STALE_MINUTES.
-  if (verified === "pending" && Date.now() - Date.parse(status.updatedAt) < CHECK_STALE_MINUTES * 60_000) return 0;
+  if (!verified && carryVerified(branch, pr.headRefOid)) verified = "success";
+  const ciAlone = () => (ciJob ? runBoth([ciJob]) : 0);
+  if (verified === "success" && !ciJob && !ciPending && unblocks(modeOf(e.labels.map((l) => l.name)))) return mergeEpic(pr, e, branch, milestone, base);
+  if (verified === "success") return ciAlone(); // checked; the merge waits for its CI
+  if (verified === "failure") return 0; // this commit is done: its fixes come with a new one
+  // Pending: another loop is checking it. A check that never finished frees
+  // the commit after CHECK_STALE_MINUTES.
+  if (verified === "pending" && !leftBehind(status) && Date.now() - Date.parse(status.updatedAt) < CHECK_STALE_MINUTES * 60_000) return ciAlone();
+  if (benched(`verify#${e.number}`)) return ciAlone(); // its last try died: backing off
 
-  const verifyBranch = `agent/verify-${e.number}`;
-  freeBranch(verifyBranch);
-  git(undefined, "branch", "-f", verifyBranch, `origin/${branch}`);
-  // Claim the commit before the sandbox starts, so another loop skips it.
-  gh("api", `repos/${repo}/statuses/${pr.headRefOid}`, "-f", "state=pending", "-f", "context=verify-epic",
-    "-f", `description=Verifying (agent loop on ${hostname()})`);
+  // Claim the commit before the sandboxes start, so another loop skips it.
+  postVerify(pr.headRefOid, "pending", `Verifying ${HERE}`);
   log(`verifying epic #${e.number} (PR #${pr.number} at ${pr.headRefOid.slice(0, 7)})`);
   // The check runs beside the tickets, not before the next pass: tickets in
   // other epics keep building while it runs.
-  checking.set(e.number, background(`Checking epic #${e.number}`, () => check(e.number, pr!, verifyBranch), () => checking.delete(e.number)));
-  return 1;
+  return runBoth([...(ciJob ? [ciJob] : []), { what: `Checking epic #${e.number}`, run: () => check(e, pr!, branch, milestone, base) }]);
+}
+
+// Whether merging `theirs` into `ours` conflicts, tried without a worktree.
+// A git too old for it (before 2.38) says no: the merge itself finds out.
+function conflictsWith(theirs: string, ours: string): boolean {
+  try {
+    execFileSync("git", ["merge-tree", "--write-tree", "--name-only", ours, theirs], { stdio: ["ignore", "ignore", "ignore"], maxBuffer: 256 * 1024 * 1024 });
+    return false;
+  } catch (error) {
+    return (error as { status?: number }).status === 1;
+  }
+}
+
+// An epic branch with nothing building drifts from its base, and the conflicts
+// it meets at the end grow with every day. Once in MERGE_BASE_HOURS each one
+// that is behind gets its base merged in; a conflict gets its ticket while it
+// is still small. One epic a pass: a merge and a push take their time.
+const mergedBaseAt = new Map<number, number>();
+function keepEpicsFresh() {
+  if (!(MERGE_BASE_HOURS > 0)) return;
+  const epics = ghJson<{ number: number; body: string; labels: { name: string }[]; milestone: { title: string } | null }[]>(
+    "issue", "list", "--state", "open", "--label", LABEL.epic, "--json", "number,body,labels,milestone", "--limit", "100");
+  let fetched = false;
+  for (const e of epics) {
+    if (checking.has(e.number) || !epicInScope(listedEpic(e)) || Date.now() - (mergedBaseAt.get(e.number) ?? 0) < MERGE_BASE_HOURS * 3_600_000) continue;
+    if (e.labels.some((l) => l.name === LABEL.backlog || l.name === LABEL.manual)) continue;
+    if ([...inFlight].some((t) => t.epic?.number === e.number)) continue; // its tickets bring the base in
+    const epic = epicFor(e.milestone?.title);
+    if (!epic || epic.suites) continue;
+    if (!fetched) { git(undefined, "fetch", "--quiet", "--prune", "origin"); fetched = true; }
+    if (!tryGit(undefined, "rev-parse", "--verify", "--quiet", `origin/${epic.branch}`)) continue; // not started
+    mergedBaseAt.set(e.number, Date.now());
+    if (tryGit(undefined, "merge-base", "--is-ancestor", `origin/${epic.base}`, `origin/${epic.branch}`)) continue;
+    // A head that was judged stays as it is until it merges or a fix moves it.
+    if (["success", "pending"].includes(verifyState(git(undefined, "rev-parse", `origin/${epic.branch}`)))) continue;
+    try {
+      if (!conflictOpen(epic) && prepareEpic(epic)) log(`${epic.branch}: merged ${epic.base} in (at most ${MERGE_BASE_HOURS} h behind)`);
+    } catch (error) {
+      log(`couldn't bring ${epic.branch} up to ${epic.base}: ${String(error).slice(0, 200)}`);
+    }
+    return;
+  }
 }
 
 // AGENTS_CI: the project's CI command, run in a sandbox on the epic's head.
@@ -2526,7 +2660,7 @@ async function runCi(command: string, sha: string, ciBranch: string) {
   const started = Date.now();
   let out;
   try {
-    const box = await sandcastle.createSandbox({ branch: ciBranch, sandbox: container(ciBranch), hooks });
+    const box = await ciSandbox(ciBranch, sha);
     try {
       out = await box.exec(`if [ -f .sandcastle/sandbox-env ]; then . .sandcastle/sandbox-env; fi; timeout ${CI_MAX_MINUTES * 60} sh -c '${ciScript(command).replaceAll("'", `'\\''`)}' 2>&1`);
     } finally {
@@ -2537,6 +2671,22 @@ async function runCi(command: string, sha: string, ciBranch: string) {
     tryGit(undefined, "branch", "-D", ciBranch);
   }
   return { out, minutes: ((Date.now() - started) / 60_000).toFixed(1) };
+}
+// A sandbox that doesn't start is tried again here: the commit's status stays
+// pending, so no pass would look at it again until that goes stale, hours later.
+const CI_STARTS = 3;
+async function ciSandbox(ciBranch: string, sha: string) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await sandcastle.createSandbox({ branch: ciBranch, sandbox: container(ciBranch, { ci: true }), hooks });
+    } catch (error) {
+      if (attempt >= CI_STARTS || isLimit(String(error))) throw error;
+      log(`the CI sandbox of ${ciBranch} didn't start (try ${attempt} of ${CI_STARTS}); again in 2 min: ${String(error).slice(0, 160)}`);
+      await new Promise((done) => setTimeout(done, 120_000));
+      freeBranch(ciBranch);
+      git(undefined, "branch", "-f", ciBranch, sha);
+    }
+  }
 }
 const ciRetried = new Set<string>(); // heads whose red run got its second chance
 const ciRedTitle = (epic: number, pr: { number: number; headRefOid: string }) => `CI is red on epic #${epic}'s PR #${pr.number} at ${pr.headRefOid.slice(0, 7)}`;
@@ -2576,51 +2726,250 @@ async function localCi(e: { number: number; labels: { name: string }[] }, pr: { 
     `Fix every failure here, not only the first. Run just the tests that failed, fix their causes on \`${branch}\`, and run those same tests again until they pass; the loop runs the whole command once this closes, so don't run it yourself. Don't skip or loosen a check. When a failure doesn't reproduce, say so and close this: the loop runs the command once more on the same commit. Once this closes with a fix, the loop runs the command on the new head.\n\nPart of #${e.number}.`);
   log(`epic #${e.number}: local CI ${timedOut ? "timed out" : "red"} at ${short} after ${minutes} min; filed "${title}"`);
 }
-// A test that passed on its second try doesn't hold the epic, but isn't let go
-// either: one ticket per epic lists them. It stands outside the epic and is
-// blocked by it, so it neither holds the merge nor starts before the tests are
-// on the epic's base.
-function fileFlaky(e: { number: number; labels: { name: string }[] }, tests: string[], short: string, branch: string) {
-  if (!tests.length) return;
-  const title = `Flaky tests in epic #${e.number}'s local CI`;
+// What an epic's run turned up that doesn't hold it: a ticket outside the epic
+// and blocked by it, so it neither holds the merge nor starts before the code
+// it is about is on the base. One open ticket per title; what a later run adds
+// goes on it as a comment.
+function fileAfterEpic(e: { number: number; labels: { name: string }[] }, title: string, found: string[], text: { seen: string; todo: string }) {
   const [open] = ghJson<{ number: number; title: string; body: string; comments: { body: string }[] }[]>("issue", "list", "--state", "open", "--search", `in:title "${title}"`, "--json", "number,title,body,comments")
     .filter((i) => i.title === title);
   const known = open ? [open.body, ...open.comments.map((c) => c.body)].join("\n") : "";
-  const fresh = tests.filter((t) => !known.includes(t));
-  if (!fresh.length) return;
-  const list = fresh.slice(0, 50).map((t) => `- \`${t}\``).join("\n") + (fresh.length > 50 ? `\n- and ${fresh.length - 50} more, in the CI log` : "");
-  const seen = `failed, then passed when tried again, in the local CI run of \`${branch}\` at ${short}`;
+  const fresh = found.filter((f) => !known.includes(f));
+  if (!fresh.length) return 0;
+  const list = fresh.slice(0, 50).map((f) => `- [ ] ${f}`).join("\n") + (fresh.length > 50 ? `\n- and ${fresh.length - 50} more, in the run's log` : "");
   if (open) {
-    gh("issue", "comment", String(open.number), "--body", `> *This was generated by AI in the agent loop.*\n\nThese ${seen}:\n\n${list}`);
-  } else {
-    const url = gh("issue", "create", "--title", title, "--label", ["bug", ...areasOf(e.labels).map((a) => `area:${a}`)].join(","), "--body",
-      `> *This was generated by AI in the agent loop.*\n\nThese ${seen}:\n\n${list}\n\n` +
-      `Find why each one can fail: a race in the test, a limit too tight for a loaded machine, or a real bug that shows only sometimes. Fix the cause; more retries or a skipped test isn't a fix. Run each one several times before landing.\n\nIt waits for epic #${e.number}, so the tests are there to fix.`);
-    const n = url.trim().split("/").pop()!;
-    // Blocked first, labelled for an agent after: the other way round, a pass
-    // could start it in between.
-    gh("api", `repos/${repo}/issues/${n}/dependencies/blocked_by`, "-F", `issue_id=${gh("api", `repos/${repo}/issues/${e.number}`, "--jq", ".id").trim()}`);
-    gh("issue", "edit", n, "--add-label", LABEL.build);
+    gh("issue", "comment", String(open.number), "--body", `> *This was generated by AI in the agent loop.*\n\n${text.seen}:\n\n${list}`);
+    return fresh.length;
   }
-  log(`epic #${e.number}: ${fresh.length} flaky test(s) in local CI at ${short}; on "${title}"`);
+  const url = gh("issue", "create", "--title", title, "--label", ["bug", ...areasOf(e.labels).map((a) => `area:${a}`)].join(","), "--body",
+    `> *This was generated by AI in the agent loop.*\n\n${text.seen}:\n\n${list}\n\n${text.todo}\n\nIt waits for epic #${e.number}, so the code it is about is there.`);
+  const n = url.trim().split("/").pop()!;
+  // Blocked first, labelled for an agent after: the other way round, a pass
+  // could start it in between.
+  gh("api", `repos/${repo}/issues/${n}/dependencies/blocked_by`, "-F", `issue_id=${gh("api", `repos/${repo}/issues/${e.number}`, "--jq", ".id").trim()}`);
+  gh("issue", "edit", n, "--add-label", LABEL.build);
+  return fresh.length;
 }
 
-async function check(epic: number, pr: { number: number; headRefOid: string }, verifyBranch: string) {
+// A test that passed on its second try doesn't hold the epic, but isn't let go
+// either.
+function fileFlaky(e: { number: number; labels: { name: string }[] }, tests: string[], short: string, branch: string) {
+  if (!tests.length) return;
+  const title = `Flaky tests in epic #${e.number}'s local CI`;
+  const n = fileAfterEpic(e, title, tests.map((t) => `\`${t}\``), {
+    seen: `These failed, then passed when tried again, in the local CI run of \`${branch}\` at ${short}`,
+    todo: "Find why each one can fail: a race in the test, a limit too tight for a loaded machine, or a real bug that shows only sometimes. Fix the cause; more retries or a skipped test isn't a fix. Run each one several times before landing.",
+  });
+  if (n) log(`epic #${e.number}: ${n} flaky test(s) in local CI at ${short}; on "${title}"`);
+}
+
+// An epic's check. The first one covers the whole epic, cut into parts that
+// run side by side, each in its own sandbox and on its own share: one agent
+// asked for everything stops after a few finds, and each round of "fix three,
+// look again" costs hours. After fixes, one agent looks at what they changed,
+// and only when that holds does the whole epic get its last full check.
+//
+// The agents file what blocks and hand the loop their verdict; the loop asks
+// again for what a part left unchecked, adds the parts up, writes the report
+// and sets the status. A part that finished is kept (VERIFY_FILE), so a dead
+// sandbox costs that part, not the check.
+const VERIFY_PARTS: Record<string, string> = {
+  criteria: "**The tickets' acceptance criteria.** Every criterion of every closed ticket in the milestone, one by one, then the spec's user stories no criterion covers. Leave the look of the screens and raw API calls to the other parts.",
+  api: "**The API and the data.** Every endpoint the spec's Implementation Decisions describe: status codes, response shapes, what each role is refused, input that is wrong, missing or someone else's, and that what is written is what is read back. Money, dates and time zones to the last digit. Leave the screens to the other parts.",
+  screens: "**The screens.** Every screen the epic changed, in each theme, in each language and at phone width, against the agreed screenshots or `DESIGN.md`; and the findings the tickets' design reviews left for this step (the epic's `<!-- design-elsewhere -->` comments). Look for two pages that disagree, and for shared components that fit one page and break another. Leave the business rules to the other parts.",
+  breaking: "**Trying to break it.** Walk the epic's main flows the way its tickets didn't describe: every role, a read-only or unpaid account, empty and very large data, going back, reloading, two tabs, pressing twice, a failed request, a value on the edge of a rule, and the states the other epics on this branch add. Take the project's list from `docs/agents/done-means.md` when it exists.",
+};
+const FIXES_PART = "**What changed since the last check, at {{SINCE}}.** Read `git log --first-parent {{SINCE}}..HEAD` and `git diff {{SINCE}}...HEAD --stat`. Check that each bug the last check filed is fixed, by its own steps, then everything those changes can reach: the other screens and endpoints that use the code they touched, and the same mistake elsewhere in the epic. Nothing else: when this part passes, the whole epic is checked once more.";
+const verifySchema = z.object({
+  checked: z.number().int().nonnegative(),
+  notChecked: z.array(z.string()).catch([]),
+  blocking: z.array(z.object({ title: z.string(), detail: z.string().catch(""), issue: z.number().int().positive().nullish().catch(undefined) })),
+  later: z.array(z.object({ title: z.string(), detail: z.string().catch("") })).catch([]),
+  unsure: z.array(z.string()).catch([]),
+  report: z.string().catch(""),
+});
+type PartVerdict = z.infer<typeof verifySchema>;
+function partVerdict(stdout: string): PartVerdict | undefined {
+  const raw = [...stdout.matchAll(/<verify>([\s\S]*?)<\/verify>/g)].at(-1)?.[1]?.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n\s*```$/, "$1");
   try {
-    await sandcastle.run({
-      hooks,
-      sandbox: container(verifyBranch),
-      name: `verify #${epic}`,
-      maxIterations: 1,
-      branchStrategy: { type: "branch", branch: verifyBranch },
-      agent: sandcastle.claudeCode(WORKER),
-      promptFile: "./.sandcastle/verify-prompt.md",
-      promptArgs: { PR: String(pr.number), EPIC: String(epic), SHA: pr.headRefOid, BRANCH: verifyBranch },
-    });
-  } finally {
-    freeBranch(verifyBranch); // a run that died keeps its worktree otherwise
-    tryGit(undefined, "branch", "-D", verifyBranch);
+    return verifySchema.parse(JSON.parse(raw ?? ""));
+  } catch {
+    return undefined;
   }
+}
+
+// Per epic: the last commit whose check finished, and the parts done on the
+// commit being checked now.
+const VERIFY_FILE = ".git/agent-loop-verify.json";
+type VerifyRecord = { last?: { sha: string; state: "success" | "failure" }; sha?: string; parts?: Record<string, PartVerdict> };
+function readVerify(epic: number): VerifyRecord {
+  try { return (JSON.parse(readFileSync(VERIFY_FILE, "utf8")) as Record<string, VerifyRecord>)[epic] ?? {}; } catch { return {}; }
+}
+function writeVerify(epic: number, record: VerifyRecord) {
+  let all: Record<string, VerifyRecord> = {};
+  try { all = JSON.parse(readFileSync(VERIFY_FILE, "utf8")) as Record<string, VerifyRecord>; } catch { /* the first one */ }
+  all[epic] = record;
+  try { writeFileSync(VERIFY_FILE, JSON.stringify(all)); } catch { /* best effort: a dead check starts over */ }
+}
+const postVerify = (sha: string, state: "pending" | "success" | "failure" | "error", description: string) =>
+  gh("api", `repos/${repo}/statuses/${sha}`, "-f", `state=${state}`, "-f", "context=verify-epic", "-f", `description=${description.slice(0, 140)}`);
+
+// The last commit of the branch whose check finished: from this machine's
+// record, or, for one checked elsewhere, from the statuses of its earlier heads.
+function lastChecked(epic: number, head: string): { sha: string; state: "success" | "failure" } | undefined {
+  const mine = readVerify(epic).last;
+  if (mine && mine.sha !== head && tryGit(undefined, "merge-base", "--is-ancestor", mine.sha, head)) return mine;
+  for (const sha of headsBefore(head)) {
+    const state = verifyState(sha);
+    if (state === "success" || state === "failure") return { sha, state };
+  }
+  return undefined;
+}
+
+type CheckedEpic = { number: number; title: string; labels: { name: string }[] };
+async function check(e: CheckedEpic, pr: { number: number; headRefOid: string }, branch: string, milestone: string, base: string) {
+  const sha = pr.headRefOid;
+  // By version, an epic closes when it reaches the version's branch, and a
+  // ticket that waits for it would start on a main without its code.
+  const blocks = base === "main" ? VERIFY_BLOCKS : "all";
+  const before = readVerify(e.number);
+  const record: VerifyRecord = { last: before.last, sha, parts: before.sha === sha ? before.parts ?? {} : {} };
+  // Each sign of life keeps another loop from taking the check for dead.
+  const beat = setInterval(() => { try { postVerify(sha, "pending", `Verifying ${HERE}`); } catch { /* the next one */ } }, (CHECK_STALE_MINUTES / 3) * 60_000);
+  try {
+    const last = lastChecked(e.number, sha);
+    if (last) await runParts(e, pr, record, ["fixes"], blocks, last.sha);
+    const fixes = record.parts!.fixes;
+    // After a green check only the base or small changes came in: what they
+    // reach was just looked at. After a red one, the whole epic once more.
+    if (!last || (last.state === "failure" && !fixes!.blocking.length && !fixes!.unsure.length)) await runParts(e, pr, record, Object.keys(VERIFY_PARTS), blocks, last?.sha);
+    conclude(e, pr, branch, milestone, record, last?.sha);
+    cleared(`verify#${e.number}`);
+  } catch (error) {
+    // Said on the commit: a check that died is tried again after a short wait,
+    // with the parts that finished kept, instead of when its status goes stale.
+    try { postVerify(sha, "error", "The check died; it is tried again"); } catch { /* it goes stale instead */ }
+    if (isLimit(String(error))) throw error;
+    await strike(`verify#${e.number}`, `Checking epic #${e.number}`, String(error).replace(/\s+/g, " ").slice(0, 300));
+  } finally {
+    clearInterval(beat);
+  }
+}
+
+// Runs the parts still missing, VERIFY_PARALLEL at a time. One that dies
+// doesn't stop the others; the check fails once they are done.
+async function runParts(e: CheckedEpic, pr: { number: number; headRefOid: string }, record: VerifyRecord, names: string[], blocks: string, since?: string) {
+  const todo = names.filter((n) => !record.parts![n]);
+  const failed: string[] = [];
+  const next = async () => {
+    for (let name = todo.shift(); name; name = todo.shift()) {
+      try {
+        record.parts![name] = await runPart(e, pr, name, blocks, since);
+        writeVerify(e.number, record);
+      } catch (error) {
+        failed.push(`${name}: ${String(error).slice(0, 200)}`);
+        if (isLimit(String(error))) todo.length = 0; // the others would hit it too
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(VERIFY_PARALLEL, todo.length) }, next));
+  if (failed.length) throw new Error(failed.join("; "));
+}
+
+async function runPart(e: CheckedEpic, pr: { number: number; headRefOid: string }, name: string, blocks: string, since = ""): Promise<PartVerdict> {
+  const verifyBranch = `agent/verify-${e.number}-${name}`;
+  const once = async (only: string[]) => {
+    freeBranch(verifyBranch);
+    git(undefined, "branch", "-f", verifyBranch, pr.headRefOid);
+    try {
+      const run = await timed(`epic #${e.number} check, ${name}`, () => sandcastle.run({
+        hooks,
+        sandbox: container(verifyBranch),
+        name: `verify #${e.number} ${name}`,
+        maxIterations: 1,
+        branchStrategy: { type: "branch", branch: verifyBranch },
+        agent: sandcastle.claudeCode(WORKER),
+        promptFile: "./.sandcastle/verify-prompt.md",
+        promptArgs: {
+          PR: String(pr.number), EPIC: String(e.number), SHA: pr.headRefOid, BRANCH: verifyBranch,
+          PART: (name === "fixes" ? FIXES_PART : VERIFY_PARTS[name]!).replaceAll("{{SINCE}}", since),
+          ONLY: only.length ? `An earlier run of this part checked the rest and left these. Check only them:\n\n${only.map((o) => `- ${o}`).join("\n")}` : "Everything in your part, listed before you start.",
+          BLOCKS: blocks === "all" ? "Here **every** finding blocks: leave `later` empty." : "When you hesitate between the two, ask what happens if it ships today and is fixed next week. Someone misled, stuck, exposed or out of data: it blocks. Someone mildly annoyed: later.",
+        },
+      }));
+      const broken = sandboxFailure(run.stdout);
+      if (broken) throw new Error(`the sandbox couldn't do the check: ${broken}`);
+      const verdict = partVerdict(run.stdout);
+      if (!verdict) throw new Error("the run ended with no verdict");
+      if (!verdict.checked) throw new Error("the run checked nothing");
+      return verdict;
+    } finally {
+      freeBranch(verifyBranch); // a run that died keeps its worktree otherwise
+      tryGit(undefined, "branch", "-D", verifyBranch);
+    }
+  };
+  const first = await once([]);
+  if (!first.notChecked.length) return first;
+  log(`epic #${e.number} check, ${name}: ${first.notChecked.length} item(s) left unchecked; a second run takes them`);
+  const rest = await once(first.notChecked);
+  if (rest.notChecked.length) log(`epic #${e.number} check, ${name}: still unchecked after the second run: ${rest.notChecked.join("; ").slice(0, 300)}`);
+  return {
+    checked: first.checked + rest.checked,
+    notChecked: rest.notChecked,
+    blocking: [...first.blocking, ...rest.blocking],
+    later: [...first.later, ...rest.later],
+    // Two runs couldn't settle them: said to a person, never passed over.
+    unsure: [...first.unsure, ...rest.unsure, ...rest.notChecked.map((x) => `Not checked: ${x}`)],
+    report: [first.report, rest.report].filter(Boolean).join("\n"),
+  };
+}
+
+// The parts added up: the tickets, the report on the PR, the status.
+const VERIFY_REPORT = "<!-- verify-report -->";
+function conclude(e: CheckedEpic, pr: { number: number; headRefOid: string }, branch: string, milestone: string, record: VerifyRecord, since?: string) {
+  const sha = pr.headRefOid, short = sha.slice(0, 7);
+  const parts = Object.entries(record.parts!);
+  const all = <K extends "blocking" | "later" | "unsure">(k: K) => parts.flatMap(([, v]) => v[k] as PartVerdict[K][number][]) as PartVerdict[K];
+  const area = areasOf(e.labels).map((a) => `area:${a}`);
+  // Two parts can meet the same bug: one line per ticket.
+  const blocking = all("blocking").filter((b, i, list) => !b.issue || list.findIndex((x) => x.issue === b.issue) === i), later = all("later"), unsure = all("unsure");
+  const checked = parts.reduce((n, [, v]) => n + v.checked, 0);
+  // The agent files each one with its evidence; a verdict without a number
+  // still gets its ticket, or a red status would have nothing to turn it green.
+  for (const b of blocking) {
+    if (b.issue) continue;
+    const url = gh("issue", "create", "--title", b.title.slice(0, 200), "--label", ["bug", LABEL.bug, ...area].join(","), "--milestone", milestone, "--body",
+      `> *This was generated by AI while verifying this epic.*\n\n${b.detail || b.title}\n\nFound by verify-epic on #${pr.number}, at ${short}.`);
+    b.issue = Number(url.trim().split("/").pop());
+    writeVerify(e.number, record); // a check that dies past this point doesn't file it twice
+  }
+  if (unsure.length) {
+    const [open] = ghJson<{ number: number; title: string }[]>("issue", "list", "--state", "open", "--milestone", milestone, "--search", `in:title "${PERSONS_CALL}"`, "--json", "number,title");
+    const list = unsure.map((u) => `- [ ] ${u}`).join("\n");
+    if (open) gh("issue", "comment", String(open.number), "--body", `> *This was generated by AI while verifying this epic.*\n\nAlso, at ${short}:\n\n${list}`);
+    else gh("issue", "create", "--title", PERSONS_CALL, "--label", [LABEL.human, ...area].join(","), "--milestone", milestone, "--body",
+      `**Needs you:** judge ${unsure.length} item(s) verify-epic couldn't\n\n> *This was generated by AI while verifying this epic.*\n\n${list}\n\nFound by verify-epic on #${pr.number}, at ${short}.`);
+  }
+  try {
+    fileAfterEpic(e, `Polish after epic #${e.number}`, later.map((l) => `**${l.title}**${l.detail ? `: ${l.detail.replace(/\s+/g, " ")}` : ""}`), {
+    seen: `The check of \`${branch}\` at ${short} found these. None of them holds the epic`,
+    todo: "Fix them all in this ticket, each with a test when it can have one. One that turns out to be wrong numbers, a security gap, lost data or a broken flow gets a bug ticket of its own, first.",
+    });
+  } catch (error) { log(`epic #${e.number}: couldn't file what waits for after the merge (the report on PR #${pr.number} lists it): ${String(error).slice(0, 160)}`); }
+  const passed = !blocking.length && !unsure.length;
+  const body = `> *This was generated by AI while verifying this epic.*\n${VERIFY_REPORT}\n\n## Verification: ${passed ? "passed" : [blocking.length && `${blocking.length} failed`, unsure.length && `${unsure.length} need a person`].filter(Boolean).join(", ")}\n\n` +
+    `At ${short}: ${checked} item(s) checked${since ? `, starting with what changed since ${since.slice(0, 7)}` : ""}.\n\n` +
+    (blocking.length ? `**Holds the merge**\n\n${blocking.map((b) => `- #${b.issue} ${b.title}`).join("\n")}\n\n` : "") +
+    (later.length ? `**After the merge** (on "Polish after epic #${e.number}")\n\n${later.map((l) => `- ${l.title}`).join("\n")}\n\n` : "") +
+    parts.map(([name, v]) => `<details><summary>${name}: ${v.checked} checked</summary>\n\n${v.report.slice(0, Math.floor(45_000 / parts.length))}\n\n</details>`).join("\n");
+  try {
+    const old = gh("api", "--paginate", `repos/${repo}/issues/${pr.number}/comments`, "--jq", `.[] | select(.body | contains("${VERIFY_REPORT}")) | .id`).split("\n").filter(Boolean).at(-1);
+    if (old) gh("api", "-X", "PATCH", `repos/${repo}/issues/comments/${old}`, "-f", `body=${body}`);
+    else gh("pr", "comment", String(pr.number), "--body", body);
+  } catch (error) { log(`epic #${e.number}: its verification report wasn't posted: ${String(error).slice(0, 160)}`); }
+  postVerify(sha, passed ? "success" : "failure", passed ? `Passed: ${checked} item(s) checked` : [blocking.length && `${blocking.length} failed`, unsure.length && `${unsure.length} need a person`].filter(Boolean).join(", "));
+  writeVerify(e.number, { last: { sha, state: passed ? "success" : "failure" } });
+  log(`epic #${e.number}: check ${passed ? "passed" : "failed"} at ${short}: ${checked} checked, ${blocking.length} blocking, ${later.length} for later, ${unsure.length} for a person`);
 }
 
 // The slow suites of test-suites/ (see its README) as the branch under test
@@ -2913,28 +3262,37 @@ function callsPassed(items: { number: number; title: string; state: string; stat
 }
 
 // The commit's verify-epic status: its state ("" when none) and when it was set.
-function commitStatus(sha: string, context: string): { state: string; updatedAt: string } {
-  const found = gh("api", `repos/${repo}/commits/${sha}/status`, "--jq", `[.statuses[] | select(.context=="${context}")][0] // {} | "\\(.state // "") \\(.updated_at // "")"`);
-  const [state = "", updatedAt = ""] = found.split(" ");
-  return { state, updatedAt };
+function commitStatus(sha: string, context: string): { state: string; updatedAt: string; description: string } {
+  const found = gh("api", `repos/${repo}/commits/${sha}/status`, "--jq", `[.statuses[] | select(.context=="${context}")][0] // {} | "\\(.state // "") \\(.updated_at // "") \\(.description // "")"`);
+  const [state = "", updatedAt = "", ...description] = found.split(" ");
+  return { state, updatedAt, description: description.join(" ") };
 }
+// A pending status this machine's loop set, read when no such job runs here:
+// the loop that set it stopped before the job ended. It is run again at once,
+// not once the status has gone stale.
+// The folder is part of it: two clones on one machine are two loops.
+const HERE = `(agent loop on ${hostname()}, ${createHash("sha1").update(process.cwd()).digest("hex").slice(0, 6)})`;
+const leftBehind = (status: { state: string; description: string }) => status.state === "pending" && status.description.includes(HERE);
 const verifyStatus = (sha: string) => commitStatus(sha, "verify-epic");
 const verifyState = (sha: string) => verifyStatus(sha).state;
 
+// The epic branch's earlier heads, newest first. Read from git: GitHub lists a
+// PR's first 250 commits only, so a long epic's newest ones are missing there.
+const headsBefore = (head: string) => git(undefined, "rev-list", "--first-parent", "--max-count=30", head).split("\n").filter(Boolean).slice(1);
+
 // A new head commit that only changes loop or docs files (AGENTS_VERIFY_SKIP)
 // since the newest verified commit inherits its green status, without a run.
-function carryVerified(pr: number, head: string): boolean {
+function carryVerified(branch: string, head: string): boolean {
   if (!VERIFY_SKIP.length) return false;
-  const shas = gh("api", "--paginate", `repos/${repo}/pulls/${pr}/commits`, "--jq", ".[].sha").split("\n").filter(Boolean);
-  for (const sha of shas.reverse().slice(1, 30)) { // newest first, head excluded
+  for (const sha of headsBefore(head)) {
     const state = verifyState(sha);
-    if (!state) continue;
+    if (!state || state === "error" || state === "pending") continue; // never finished
     if (state !== "success") return false; // the newest check didn't pass: check again
     const changed = git(undefined, "diff", "--name-only", sha, head).split("\n").filter(Boolean);
     if (!changed.every((f) => VERIFY_SKIP.some((g) => matchesGlob(f, g)))) return false;
     gh("api", `repos/${repo}/statuses/${head}`, "-f", "state=success", "-f", "context=verify-epic",
       "-f", `description=carried from ${sha.slice(0, 7)}: only loop/docs files changed`);
-    log(`epic PR #${pr}: verify-epic carried from ${sha.slice(0, 7)} to ${head.slice(0, 7)} (only loop/docs files changed)`);
+    log(`${branch}: verify-epic carried from ${sha.slice(0, 7)} to ${head.slice(0, 7)} (only loop/docs files changed)`);
     return true;
   }
   return false;
@@ -3942,7 +4300,9 @@ for (;;) {
   let worked = 0;
   syncTracker();
   try {
-    const strays = sweepContainers();
+    // The CI machine being off mustn't keep this one from being swept.
+    let strays = sweepContainers();
+    if (CI_DOCKER_HOST) try { strays += sweepContainers(CI_DOCKER_HOST); } catch (error) { log(`${CI_DOCKER_HOST} not swept: ${String(error).slice(0, 160)}`); }
     if (strays) log(`removed ${strays} isolated sandbox container(s) left by failed or interrupted runs`);
   } catch (error) {
     log(`sandbox sweep skipped: ${String(error).slice(0, 200)}`);
