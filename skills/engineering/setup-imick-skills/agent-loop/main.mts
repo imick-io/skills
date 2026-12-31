@@ -385,6 +385,9 @@ const CHECK = process.env.AGENTS_CHECK?.trim();
 // off the epic branches meanwhile: every push the loop makes there says
 // [skip ci]. Nothing changes for a version's PR to main, or a ticket's own
 // PR: they run the project's workflows as before. Unset: CI runs on GitHub.
+// ` ;; ` cuts it into steps ("lint ;; unit tests ;; browser tests"): each one
+// runs even when one before it is red, so one run finds every failure and the
+// bug lists them all, step by step. A single command stops where it stops.
 const CI = process.env.AGENTS_CI?.trim();
 const CI_MAX_MINUTES = Number(process.env.AGENTS_CI_MAX_MINUTES ?? 60);
 const CI_CONTEXT = "ci-local";
@@ -2467,11 +2470,56 @@ async function verifyEpic(e: { number: number; title: string; body: string; labe
 }
 
 // AGENTS_CI: the project's CI command, run in a sandbox on the epic's head.
-// The whole output is kept in .sandcastle/logs; its last lines go on the bug
-// a red run files. A sandbox that can't run it at all is not a red run: the
+// The whole output is kept in .sandcastle/logs; each red step's last lines go
+// on the bug a red run files. A sandbox that can't run it at all is not a red run: the
 // status stays pending, goes stale, and the next pass tries again.
 // The command in a fresh sandbox on one commit, as an agent's sandbox is set
 // up (install, .sandcastle/sandbox-setup.sh, sandbox-env sourced).
+const ciSteps = (command: string) => command.split(/\s+;;\s+/).map((c) => c.trim()).filter(Boolean);
+const ciMark = (i: number, n: number) => `[ci step ${i + 1}/${n}]`;
+// One command runs as it is. Several run one after the other, each in its own
+// subshell, between two marker lines; the run is red when any of them was.
+function ciScript(command: string): string {
+  const steps = ciSteps(command);
+  if (steps.length < 2) return steps[0] ?? command;
+  const quoted = (t: string) => `'${t.replaceAll("'", `'\\''`)}'`;
+  return ["red=0", ...steps.flatMap((step, i) => [
+    `printf '\\n%s\\n' ${quoted(`${ciMark(i, steps.length)} ${step}`)}`,
+    `( ${step}\n)`,
+    `code=$?; [ $code -eq 0 ] || red=1; printf '\\n%s\\n' "${ciMark(i, steps.length)} exit $code"`,
+  ]), "exit $red"].join("\n");
+}
+const plain = (text: string) => text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").replaceAll("\r", "");
+// The steps that weren't green, each with its own output. A step with no exit
+// line was cut off (the time limit); one with no first line never started.
+function ciRed(command: string, output: string): { step: string; how: string; output: string }[] {
+  const steps = ciSteps(command), text = plain(output);
+  if (steps.length < 2) return [{ step: steps[0] ?? command, how: "red", output: text }];
+  return steps.flatMap((step, i) => {
+    const mark = ciMark(i, steps.length), first = `\n${mark} ${step}\n`;
+    const from = text.indexOf(first);
+    if (from < 0) return [{ step, how: "never started", output: "" }];
+    const rest = text.slice(from + first.length);
+    const end = rest.match(new RegExp(`\\n${mark.replace(/[[\]]/g, "\\$&")} exit (\\d+)\\n`));
+    if (!end) return [{ step, how: "didn't finish", output: rest }];
+    return end[1] === "0" ? [] : [{ step, how: "red", output: rest.slice(0, end.index) }];
+  });
+}
+// The tests that failed, then passed when their runner tried them again, as
+// Vitest ("✓ a test (retry x1)", with --reporter=verbose) and Playwright
+// ("2 flaky", then their names) print them.
+function flakyTests(output: string): string[] {
+  const found = new Set<string>();
+  // Turborepo starts each line with the package it comes from.
+  const lines = plain(output).split("\n").map((l) => l.replace(/^\S+:\S+: ?/, ""));
+  for (const [i, line] of lines.entries()) {
+    const retried = line.match(/^\s*✓\s+(.+?)(?:\s+\d+\s*m?s)?\s+\(retry x\d+\)/);
+    if (retried) found.add(retried[1]!);
+    if (/^\s+\d+ flaky\s*$/.test(line))
+      for (let j = i + 1; /^\s+(\[.+\] › |\S+\.\w+:\d+:\d+ › )/.test(lines[j] ?? ""); j++) found.add(lines[j]!.trim());
+  }
+  return [...found];
+}
 async function runCi(command: string, sha: string, ciBranch: string) {
   freeBranch(ciBranch);
   git(undefined, "branch", "-f", ciBranch, sha);
@@ -2480,7 +2528,7 @@ async function runCi(command: string, sha: string, ciBranch: string) {
   try {
     const box = await sandcastle.createSandbox({ branch: ciBranch, sandbox: container(ciBranch), hooks });
     try {
-      out = await box.exec(`if [ -f .sandcastle/sandbox-env ]; then . .sandcastle/sandbox-env; fi; timeout ${CI_MAX_MINUTES * 60} sh -c '${command.replaceAll("'", `'\\''`)}' 2>&1`);
+      out = await box.exec(`if [ -f .sandcastle/sandbox-env ]; then . .sandcastle/sandbox-env; fi; timeout ${CI_MAX_MINUTES * 60} sh -c '${ciScript(command).replaceAll("'", `'\\''`)}' 2>&1`);
     } finally {
       await box.close();
     }
@@ -2500,15 +2548,21 @@ async function localCi(e: { number: number; labels: { name: string }[] }, pr: { 
   const { out, minutes } = await runCi(CI!, sha, ciBranch);
   const logPath = `.sandcastle/logs/ci-${e.number}-${short}.log`;
   try { writeFileSync(logPath, out.stdout); } catch { /* the tail below still says it */ }
+  try { fileFlaky(e, flakyTests(out.stdout), short, branch); } catch (error) { log(`epic #${e.number}: couldn't file its flaky tests: ${String(error).slice(0, 160)}`); }
   if (out.exitCode === 0) {
     post("success", `\`${CI}\` green in ${minutes} min`);
     log(`epic #${e.number}: local CI green at ${short} in ${minutes} min`);
     return;
   }
   const timedOut = out.exitCode === 124;
-  post("failure", timedOut ? `\`${CI}\` ran past ${CI_MAX_MINUTES} min` : `\`${CI}\` red after ${minutes} min`);
+  const red = ciRed(CI!, out.stdout), steps = ciSteps(CI!);
+  const which = steps.length > 1 ? `${red.length} of ${steps.length} steps red: ${red.map((x) => x.step).join(" ;; ")}` : `\`${CI}\` red after ${minutes} min`;
+  post("failure", timedOut ? `\`${CI}\` ran past ${CI_MAX_MINUTES} min` : which);
   const title = ciRedTitle(e.number, pr);
-  const tail = out.stdout.split("\n").slice(-80).join("\n").slice(-6000);
+  // An issue's body holds 65,536 characters; the steps share what's safe of it.
+  const room = Math.min(6000, Math.floor(40_000 / Math.max(1, red.length)));
+  const tails = red.map((x) => `${steps.length > 1 ? `### \`${x.step}\`: ${x.how}\n\n` : ""}` +
+    (x.output.trim() ? `Its last lines:\n\n\`\`\`\n${x.output.trimEnd().split("\n").slice(-80).join("\n").slice(-room)}\n\`\`\`` : "No output.")).join("\n\n");
   const filed = ghJson<{ number: number }[]>("issue", "list", "--state", "all", "--search", `in:title "${title}"`, "--json", "number");
   if (filed.length) {
     // The second run at this head: its ticket closed without a fix, and it is red again.
@@ -2518,9 +2572,37 @@ async function localCi(e: { number: number; labels: { name: string }[] }, pr: { 
   const labels = [LABEL.build, ...areasOf(e.labels).map((a) => `area:${a}`)];
   gh("issue", "create", "--title", title, "--label", labels.join(","), "--milestone", milestone, "--body",
     `> *This was generated by AI in the agent loop.*\n\nThe loop ran the project's CI command on \`${branch}\` at ${sha}, and it ${timedOut ? `ran past the ${CI_MAX_MINUTES} min limit (\`AGENTS_CI_MAX_MINUTES\`)` : "failed"}, so the epic can't be verified or merged:\n\n` +
-    `- Command: \`${CI}\` (after \`source .sandcastle/sandbox-env\`, when the project has one)\n- Took: ${minutes} min\n\nIts last lines:\n\n\`\`\`\n${tail}\n\`\`\`\n\n` +
-    `Run the failing part of the command, fix the cause on \`${branch}\`, and run that part again; don't skip or loosen a check. When a failure doesn't reproduce, say so and close this: the loop runs the command once more on the same commit. Once this closes with a fix, the loop runs the command on the new head.\n\nPart of #${e.number}.`);
+    `- Command: \`${CI}\` (after \`source .sandcastle/sandbox-env\`, when the project has one)\n- Took: ${minutes} min\n${steps.length > 1 ? `- Red: ${red.length} of its ${steps.length} steps, each below\n` : ""}\n${tails}\n\n` +
+    `Fix every failure here, not only the first. Run just the tests that failed, fix their causes on \`${branch}\`, and run those same tests again until they pass; the loop runs the whole command once this closes, so don't run it yourself. Don't skip or loosen a check. When a failure doesn't reproduce, say so and close this: the loop runs the command once more on the same commit. Once this closes with a fix, the loop runs the command on the new head.\n\nPart of #${e.number}.`);
   log(`epic #${e.number}: local CI ${timedOut ? "timed out" : "red"} at ${short} after ${minutes} min; filed "${title}"`);
+}
+// A test that passed on its second try doesn't hold the epic, but isn't let go
+// either: one ticket per epic lists them. It stands outside the epic and is
+// blocked by it, so it neither holds the merge nor starts before the tests are
+// on the epic's base.
+function fileFlaky(e: { number: number; labels: { name: string }[] }, tests: string[], short: string, branch: string) {
+  if (!tests.length) return;
+  const title = `Flaky tests in epic #${e.number}'s local CI`;
+  const [open] = ghJson<{ number: number; title: string; body: string; comments: { body: string }[] }[]>("issue", "list", "--state", "open", "--search", `in:title "${title}"`, "--json", "number,title,body,comments")
+    .filter((i) => i.title === title);
+  const known = open ? [open.body, ...open.comments.map((c) => c.body)].join("\n") : "";
+  const fresh = tests.filter((t) => !known.includes(t));
+  if (!fresh.length) return;
+  const list = fresh.slice(0, 50).map((t) => `- \`${t}\``).join("\n") + (fresh.length > 50 ? `\n- and ${fresh.length - 50} more, in the CI log` : "");
+  const seen = `failed, then passed when tried again, in the local CI run of \`${branch}\` at ${short}`;
+  if (open) {
+    gh("issue", "comment", String(open.number), "--body", `> *This was generated by AI in the agent loop.*\n\nThese ${seen}:\n\n${list}`);
+  } else {
+    const url = gh("issue", "create", "--title", title, "--label", ["bug", ...areasOf(e.labels).map((a) => `area:${a}`)].join(","), "--body",
+      `> *This was generated by AI in the agent loop.*\n\nThese ${seen}:\n\n${list}\n\n` +
+      `Find why each one can fail: a race in the test, a limit too tight for a loaded machine, or a real bug that shows only sometimes. Fix the cause; more retries or a skipped test isn't a fix. Run each one several times before landing.\n\nIt waits for epic #${e.number}, so the tests are there to fix.`);
+    const n = url.trim().split("/").pop()!;
+    // Blocked first, labelled for an agent after: the other way round, a pass
+    // could start it in between.
+    gh("api", `repos/${repo}/issues/${n}/dependencies/blocked_by`, "-F", `issue_id=${gh("api", `repos/${repo}/issues/${e.number}`, "--jq", ".id").trim()}`);
+    gh("issue", "edit", n, "--add-label", LABEL.build);
+  }
+  log(`epic #${e.number}: ${fresh.length} flaky test(s) in local CI at ${short}; on "${title}"`);
 }
 
 async function check(epic: number, pr: { number: number; headRefOid: string }, verifyBranch: string) {
@@ -3683,10 +3765,10 @@ if (CI_TRY) {
   const logPath = ".sandcastle/logs/ci-try.log";
   try { mkdirSync(".sandcastle/logs", { recursive: true }); writeFileSync(logPath, out.stdout); } catch { /* printed below */ }
   if (out.exitCode === 0) {
-    console.log(`[agents] green in ${minutes} min. Local CI is ready: put AGENTS_CI=${command} in .sandcastle/.env and restart the loop.`);
+    console.log(`[agents] green in ${minutes} min. Local CI is ready: put AGENTS_CI="${command}" in .sandcastle/.env and restart the loop.`);
     process.exit(0);
   }
-  console.log(out.stdout.split("\n").slice(-60).join("\n"));
+  for (const x of ciRed(command, out.stdout)) console.log(`\n[agents] ${x.step}: ${x.how}\n${x.output.trimEnd().split("\n").slice(-60).join("\n")}`);
   console.log(`[agents] ${out.exitCode === 124 ? `ran past ${CI_MAX_MINUTES} min (AGENTS_CI_MAX_MINUTES)` : `red after ${minutes} min`} (the whole output: ${logPath}). ` +
     "A failure that also shows on GitHub is the code's; one that doesn't is the sandbox's (a service .sandcastle/sandbox-setup.sh doesn't start, a tool missing from the Dockerfile, a variable not in sandbox-env): fix that before turning local CI on.");
   process.exit(1);

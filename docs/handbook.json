@@ -4912,7 +4912,7 @@
             [
               "AGENTS_CI",
               "unset",
-              "Local CI: the project's CI command, run by the loop once per finished epic, in a sandbox, instead of GitHub Actions on the epic branches. A red run becomes a bug."
+              "Local CI: the project's CI command, run by the loop once per finished epic, in a sandbox, instead of GitHub Actions on the epic branches. ` ;; ` cuts it into steps that all run, even after a red one. A red run becomes one bug that lists every red step."
             ],
             [
               "AGENTS_CI_MAX_MINUTES",
